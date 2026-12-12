@@ -577,7 +577,8 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 
     let dialog = adw::PreferencesDialog::builder()
         .title(game.name.as_str())
-        .content_width(720)
+        .content_width(520)
+        .content_height(720)
         .build();
     let page = adw::PreferencesPage::builder().build();
 
@@ -1427,6 +1428,8 @@ pub fn open_settings(ui: Rc<Ui>) {
 
     let dialog = adw::PreferencesDialog::builder()
         .title(i18n::tr(lang, "preferences"))
+        .content_width(520)
+        .content_height(720)
         .build();
     let page = adw::PreferencesPage::builder().build();
 
