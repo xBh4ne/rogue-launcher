@@ -325,51 +325,12 @@ preferencespage > scrolledwindow > viewport > clamp > box {
   box-shadow: none;
 }
 
-/* Cover manager: Chrome-like tabs over one shared surface. */
-.asset-tabs {
-  margin: 0;
-}
-
-.asset-tab {
-  min-width: 0;
-  min-height: 0;
-  padding: 7px 18px;
-  border: none;
-  border-radius: 12px 12px 0 0;
-  background: transparent;
-  box-shadow: none;
-  color: alpha(@window_fg_color, 0.65);
-  font-weight: 600;
-}
-
-.asset-tab:hover {
-  background-color: alpha(@window_fg_color, 0.045);
-  color: @window_fg_color;
-}
-
-.asset-tab:checked,
-.asset-tab:checked:hover {
-  background-color: alpha(@window_fg_color, 0.06);
-  color: @window_fg_color;
-}
-
-.asset-tab-panel {
-  background-color: alpha(@window_fg_color, 0.06);
-  border: 1px solid alpha(@window_fg_color, 0.06);
-  border-top: none;
-  border-radius: 0 16px 16px 16px;
-}
-
-.asset-tab-scroll,
-.asset-tab-scroll viewport {
-  background: transparent;
-}
-
+/* Asset manager cards. */
 .asset-card {
-  background: none;
-  border: none;
-  border-radius: 0;
-  padding: 20px 24px 24px;
+  background-color: alpha(@window_fg_color, 0.04);
+  border: 1px solid alpha(@window_fg_color, 0.06);
+  border-radius: 14px;
+  padding: 18px;
 }
 
 .asset-preview {

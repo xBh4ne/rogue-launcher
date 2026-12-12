@@ -222,10 +222,29 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     let toolbar = adw::ToolbarView::builder().build();
     toolbar.add_top_bar(&header);
 
-    let tabs = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(2)
+    let section_switch = adw::ToggleGroup::new();
+    let cover_toggle = adw::Toggle::builder()
+        .label(i18n::tr(lang, "desktop_cover"))
+        .name("cover")
         .build();
+    let icon_toggle = adw::Toggle::builder()
+        .label(i18n::tr(lang, "square_icon"))
+        .name("icon")
+        .build();
+    let title_toggle = adw::Toggle::builder()
+        .label(i18n::tr(lang, "title_logo"))
+        .name("logo")
+        .build();
+    let background_toggle = adw::Toggle::builder()
+        .label(i18n::tr(lang, "background_art"))
+        .name("background")
+        .build();
+    section_switch.add(cover_toggle);
+    section_switch.add(icon_toggle);
+    section_switch.add(title_toggle);
+    section_switch.add(background_toggle);
+    section_switch.set_active_name(Some("cover"));
+
     let stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(180)
@@ -238,23 +257,21 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
         .child(&stack)
         .build();
     scrolled.set_has_frame(false);
-    scrolled.add_css_class("asset-tab-scroll");
-    let panel = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .vexpand(true)
-        .css_classes(["asset-tab-panel"])
+    let switch_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .halign(gtk::Align::Center)
         .build();
-    panel.append(&scrolled);
+    switch_row.append(&section_switch);
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(0)
+        .spacing(12)
         .margin_top(16)
         .margin_bottom(20)
         .margin_start(20)
         .margin_end(20)
         .build();
-    content.append(&tabs);
-    content.append(&panel);
+    content.append(&switch_row);
+    content.append(&scrolled);
     toolbar.set_content(Some(&content));
     dialog.set_child(Some(&toolbar));
 
@@ -271,44 +288,17 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     stack.add_named(&view.asset_card(Slot::Icon), Some("icon"));
     stack.add_named(&view.asset_card(Slot::Logo), Some("logo"));
     stack.add_named(&view.asset_card(Slot::Hero), Some("background"));
-    let tab_specs = [
-        ("cover", i18n::tr(lang, "desktop_cover").to_string()),
-        ("icon", i18n::tr(lang, "square_icon").to_string()),
-        ("logo", i18n::tr(lang, "title_logo").to_string()),
-        ("background", i18n::tr(lang, "background_art").to_string()),
-    ];
-    let tab_buttons: Vec<gtk::ToggleButton> = tab_specs
-        .iter()
-        .map(|(_, label)| {
-            gtk::ToggleButton::builder()
-                .label(label.as_str())
-                .css_classes(["asset-tab"])
-                .build()
-        })
-        .collect();
-    for button in &tab_buttons {
-        tabs.append(button);
-    }
-    let tab_buttons = Rc::new(tab_buttons);
-    for (index, (name, _)) in tab_specs.iter().enumerate() {
-        let buttons = tab_buttons.clone();
+    {
         let stack = stack.clone();
         let scroller = scrolled.clone();
-        let page = name.to_string();
-        tab_buttons[index].connect_toggled(move |button| {
-            if !button.is_active() {
+        section_switch.connect_active_name_notify(move |group| {
+            let Some(name) = group.active_name() else {
                 return;
-            }
-            for (other_index, other) in buttons.iter().enumerate() {
-                if other_index != index {
-                    other.set_active(false);
-                }
-            }
-            stack.set_visible_child_name(&page);
+            };
+            stack.set_visible_child_name(&name);
             scroller.vadjustment().set_value(0.0);
         });
     }
-    tab_buttons[0].set_active(true);
     view.connect_actions();
     view.refresh_all();
     view.fill_carousels(&Rc::new(ManagerData::default()));
@@ -345,11 +335,9 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     dialog.present(Some(parent));
     let adjustment = scrolled.vadjustment();
     adjustment.set_value(0.0);
-    let first_tab = tab_buttons[0].clone();
     let scrolled_top = scrolled.clone();
     glib::timeout_add_local_once(Duration::from_millis(80), move || {
         scrolled_top.vadjustment().set_value(0.0);
-        first_tab.grab_focus();
     });
 }
 
