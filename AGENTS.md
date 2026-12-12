@@ -311,23 +311,23 @@ accounts, no logins, no game installation/update management.
   The per-game cover manager (`asset_manager.rs`) opens from the editor and is
   local-first: the same segmented switch used elsewhere (Cover, Icon, Title,
   Background) over one fixed page, with one section visible at a time. The
-  Cover section shows the current static/animated file (falling
-  back to the other type), a static/animated carousel and a per-game
-  Default/Static/Animated display preference. Picking a static or animated
-  cover only sets that artwork; it never changes the display preference, which
-  moves only when the combo is used (or follows the global setting on
-  Default). Custom files are static covers only and land in the static carousel
-  next to provider art; removal clears both stored cover files, the manual
-  source entry and `game.cover`. Carousel previews animate through the shared
-  frame worker, including the current animated cover, with at most two decodes
-  queued at a time in `cache/animations/preview` (one 168×252 size so the grid
-  cache is never pruned by the manager). Applying a cover rewrites only that
-  local carousel tile; the library save is debounced and the cover-source write
+  Cover section shows the current static and animated covers side by side with
+  their settings (local upload for the static one, remove, per-game
+  Default/Static/Animated display preference). Clicking either current cover
+  switches the provider grid below between static and animated results; there
+  is no separate static/animated switch. Picking art only sets that kind and
+  never changes the display preference, which moves only when the combo is used
+  (or follows the global setting on Default). Custom files are static covers
+  only and replace the static current cover. Removing an asset deletes only the
+  selected kind; when neither cover remains, the manual source entry and
+  `game.cover` are cleared too. Grid previews animate through the shared frame
+  worker, including both current covers, with at most two decodes queued at a
+  time in `cache/animations/preview` (one 168×252 size so the grid cache is
+  never pruned by the manager). Applying a cover rewrites only the selected
+  current cover card; the library save is debounced and the cover-source write
   happens on a worker, so the dialog stays responsive. The Icon, Title and
-  Background sections manage
-  the Big Picture square icon, title logo and hero background with their own
-  carousels and remove actions. Source priority is edited by dragging the
-  handle (or the
+  Background sections show one current asset with its settings above a wrapping
+  provider grid. Source priority is edited by dragging the handle (or the
   arrow buttons) in Preferences; rows are always rebuilt from a single state so
   reordering cannot duplicate providers.
 - Animated vs static covers are chosen with a switch in global Preferences and

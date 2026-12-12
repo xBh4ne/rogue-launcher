@@ -267,6 +267,27 @@ pub fn remove_all(dirs: &AppDirs, game_id: &str) {
     }
 }
 
+/// Deletes only one stored cover kind, leaving the other untouched.
+pub fn remove_kind(dirs: &AppDirs, game_id: &str, kind: GridType) {
+    let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
+        return;
+    };
+    let slug = slugify(game_id);
+    let prefix = format!(
+        "{slug}-{}.",
+        match kind {
+            GridType::Static => "static",
+            GridType::Animated => "animated",
+        }
+    );
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Removes stale covers for a game, keeping the currently selected one.
 pub fn cleanup(dirs: &AppDirs, game: &Game) {
     let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
@@ -321,6 +342,26 @@ mod tests {
         assert!(keep.is_file());
         assert!(!drop_static.exists());
         assert!(!drop_animated.exists());
+    }
+
+    #[test]
+    fn removes_only_the_requested_cover_kind() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::paths::AppDirs::from_root(root.path());
+        fs::create_dir_all(dirs.covers_dir()).unwrap();
+        let static_path = dirs
+            .covers_dir()
+            .join(cover_file("steam:1", GridType::Static, "jpg"));
+        let animated_path =
+            dirs.covers_dir()
+                .join(cover_file("steam:1", GridType::Animated, "webp"));
+        fs::write(&static_path, b"x").unwrap();
+        fs::write(&animated_path, b"x").unwrap();
+        remove_kind(&dirs, "steam:1", GridType::Static);
+        assert!(!static_path.exists());
+        assert!(animated_path.is_file());
+        remove_kind(&dirs, "steam:1", GridType::Animated);
+        assert!(!animated_path.exists());
     }
 
     #[test]

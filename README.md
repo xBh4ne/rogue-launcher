@@ -121,14 +121,17 @@ path.
   grid is missing, a static one is used instead. Epic games can also use their
   official catalog art without an API key.
   Each game has a **cover manager** in its editor with a segmented switch
-  (**Cover**, **Icon**, **Title**, **Background**) over one fixed panel. The
-  Cover section has separate static and animated carousels with animated previews,
-  a per-game **Default / Static / Animated** desktop preference, and a custom
-  static cover from disk. Choosing static or animated art never changes the
-  display preference; only its own control does. Applying art updates only that
-  carousel tile, so the dialog stays responsive. The Icon, Title and Background
-  sections manage the Big Picture square icon, logo and hero with their own
-  carousels. Big Picture itself never edits covers and always uses static
+  (**Cover**, **Icon**, **Title**, **Background**). Each section shows the
+  current asset and its settings above a wrapping grid of provider artwork. The
+  Cover section keeps the current static and animated covers side by side:
+  clicking either one changes the grid below to that kind, and the separate
+  static/animated switch is gone. Local upload is offered for the static cover,
+  remove acts on the selected kind, and the per-game
+  **Default / Static / Animated** desktop preference stays its own control.
+  Choosing art never changes the display preference. Applying art updates only
+  that current card, so the dialog stays responsive. The Icon, Title and
+  Background sections manage the Big Picture square icon, logo and hero with
+  their own grids. Big Picture itself never edits covers and always uses static
   artwork.
 - **Desktop grid.** Covers use a desktop-only **Small / Medium / Large** preset
   as their base width; the number of columns

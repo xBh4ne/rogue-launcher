@@ -7,7 +7,7 @@
 //! is centre-cropped to 2:3, written atomically and registered in the same
 //! caches the rest of the UI reads.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -44,7 +44,7 @@ enum Slot {
 
 /// One animation size for every cover preview in the manager. A single size
 /// keeps the preview animation cache reusable and stops the per-size prune from
-/// evicting the current preview when a carousel tile decodes.
+/// evicting the current preview when a grid tile decodes.
 const PREVIEW_ANIM_SIZE: (i32, i32) = (168, 252);
 
 impl Slot {
@@ -88,6 +88,13 @@ impl Slot {
     }
 }
 
+fn cover_slot(kind: GridType) -> Slot {
+    match kind {
+        GridType::Static => Slot::CoverStatic,
+        GridType::Animated => Slot::CoverAnimated,
+    }
+}
+
 #[derive(Clone)]
 struct Candidate {
     url: String,
@@ -95,7 +102,6 @@ struct Candidate {
     provider: String,
     detail: String,
     key: String,
-    local: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -144,18 +150,20 @@ enum Applied {
 
 struct CoverWidgets {
     root: gtk::Box,
-    picture: gtk::Picture,
-    placeholder: gtk::Image,
-    label: gtk::Label,
-    stack: gtk::Stack,
-    static_box: gtk::Box,
-    animated_box: gtk::Box,
-    static_status: gtk::Label,
-    animated_status: gtk::Label,
-    toggle: adw::ToggleGroup,
+    static_button: gtk::Button,
+    animated_button: gtk::Button,
+    static_picture: gtk::Picture,
+    static_placeholder: gtk::Image,
+    animated_picture: gtk::Picture,
+    animated_placeholder: gtk::Image,
+    selected_label: gtk::Label,
+    grid_heading: gtk::Label,
+    grid: gtk::FlowBox,
+    status: gtk::Label,
     preference: adw::ComboRow,
     custom: gtk::Button,
     remove: gtk::Button,
+    selected: Cell<GridType>,
 }
 
 struct AssetWidgets {
@@ -163,22 +171,9 @@ struct AssetWidgets {
     picture: gtk::Picture,
     placeholder: gtk::Image,
     label: gtk::Label,
-    carousel: gtk::Box,
+    grid: gtk::FlowBox,
     status: gtk::Label,
     remove: gtk::Button,
-}
-
-struct CandidateWidgets {
-    root: gtk::Box,
-    picture: gtk::Picture,
-    button: gtk::Button,
-}
-
-struct LocalTile {
-    root: gtk::Box,
-    picture: gtk::Picture,
-    button: gtk::Button,
-    key: String,
 }
 
 struct View {
@@ -193,7 +188,6 @@ struct View {
     icon: AssetWidgets,
     hero: AssetWidgets,
     previews: RefCell<HashMap<String, gtk::Picture>>,
-    local_tiles: RefCell<HashMap<&'static str, LocalTile>>,
     data: RefCell<Option<Rc<ManagerData>>>,
 }
 
@@ -301,7 +295,7 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     }
     view.connect_actions();
     view.refresh_all();
-    view.fill_carousels(&Rc::new(ManagerData::default()));
+    view.fill_grids(&Rc::new(ManagerData::default()));
     let configs = ui.state.borrow().settings.providers.clone();
     spawn_load(game, configs, tx);
 
@@ -354,8 +348,9 @@ impl View {
         let logo = build_asset_card(lang, Slot::Logo);
         let icon = build_asset_card(lang, Slot::Icon);
         let hero = build_asset_card(lang, Slot::Hero);
-        let initial_animated =
-            game.desktop_cover_type(ui.state.borrow().settings.cover_type) == CoverType::Animated;
+        let initial_kind = game
+            .desktop_cover_type(ui.state.borrow().settings.cover_type)
+            .grid_type();
         let view = Rc::new(Self {
             ui,
             game_id: game.id,
@@ -368,19 +363,10 @@ impl View {
             icon,
             hero,
             previews: RefCell::new(HashMap::new()),
-            local_tiles: RefCell::new(HashMap::new()),
             data: RefCell::new(None),
         });
-        if initial_animated {
-            view.cover.toggle.set_active_name(Some("animated"));
-        }
-        view.cover
-            .stack
-            .set_visible_child_name(if initial_animated {
-                "animated"
-            } else {
-                "static"
-            });
+        view.cover.selected.set(initial_kind);
+        view.update_cover_selection();
         view
     }
 
@@ -398,17 +384,18 @@ impl View {
     }
 
     fn connect_actions(self: &Rc<Self>) {
-        // Static / animated cover switch.
+        // The two current cover cards select which kind the grid below edits.
         let this = self.clone();
-        self.cover.toggle.connect_active_name_notify(move |toggle| {
-            let animated = toggle.active_name().as_deref() == Some("animated");
-            this.cover
-                .stack
-                .set_visible_child_name(if animated { "animated" } else { "static" });
-            this.refresh_cover();
+        self.cover.static_button.connect_clicked(move |_| {
+            this.select_cover_kind(GridType::Static);
+        });
+        let this = self.clone();
+        self.cover.animated_button.connect_clicked(move |_| {
+            this.select_cover_kind(GridType::Animated);
         });
 
-        // Per-game desktop cover preference.
+        // Per-game desktop cover preference. This never changes which current
+        // cover is selected for editing; it only controls the desktop grid.
         let this = self.clone();
         self.cover
             .preference
@@ -422,29 +409,18 @@ impl View {
                     let mut state = this.ui.state.borrow_mut();
                     if let Some(game) = state.library.game_mut(&this.game_id) {
                         game.cover_type = pref;
-                        let _ = state.library.save();
+                    } else {
+                        return;
                     }
                 }
-                let target = pref.unwrap_or(this.ui.state.borrow().settings.cover_type);
-                let animated = target == CoverType::Animated;
-                this.cover.toggle.set_active_name(Some(if animated {
-                    "animated"
-                } else {
-                    "static"
-                }));
-                this.cover.stack.set_visible_child_name(if animated {
-                    "animated"
-                } else {
-                    "static"
-                });
+                this.ui.schedule_save_library();
                 this.ui.reload_cover_tile(&this.game_id);
-                this.refresh_cover();
             });
 
         // Cover actions.
         let this = self.clone();
         self.cover.remove.connect_clicked(move |_| {
-            this.remove_slot(this.current_slot());
+            this.remove_cover_kind(this.cover.selected.get());
         });
         let this = self.clone();
         let ui = self.ui.clone();
@@ -452,7 +428,6 @@ impl View {
         self.cover.custom.connect_clicked(move |_| {
             let this = this.clone();
             dialogs::image_chooser(ui.clone(), i18n::tr(lang, "custom_image"), move |path| {
-                this.cover.toggle.set_active_name(Some("static"));
                 this.apply_custom(Slot::CoverStatic, path);
             });
         });
@@ -470,20 +445,12 @@ impl View {
         }
     }
 
-    fn current_slot(&self) -> Slot {
-        if self.cover.toggle.active_name().as_deref() == Some("animated") {
-            Slot::CoverAnimated
-        } else {
-            Slot::CoverStatic
-        }
-    }
-
     fn apply(self: &Rc<Self>, message: Message) {
         match message {
             Message::Data(data) => {
                 let data = Rc::new(data);
                 *self.data.borrow_mut() = Some(data.clone());
-                self.rebuild_carousels(&data);
+                self.rebuild_grids(&data);
             }
             Message::Preview { key, path } => {
                 if let Some(picture) = self.previews.borrow().get(&key) {
@@ -496,6 +463,11 @@ impl View {
                 width,
                 height,
             } => {
+                if key.starts_with("cover-animated:")
+                    && self.cover.selected.get() != GridType::Animated
+                {
+                    return;
+                }
                 if let Some(picture) = self.previews.borrow().get(&key).cloned() {
                     self.ui.start_preview_animation(
                         preview_animation_key(&key),
@@ -508,8 +480,9 @@ impl View {
             }
             Message::Applied { slot, result } => match result {
                 Ok(Applied::Cover(path)) => {
-                    self.register_cover(path, slot.grid_type());
-                    self.update_local_cover(slot);
+                    self.register_cover(path);
+                    self.refresh_cover_cards();
+                    self.set_slot_status(cover_slot(self.cover.selected.get()), "");
                 }
                 Ok(Applied::Asset(paths)) => {
                     self.ui.apply_artwork_paths(&self.game_id, paths);
@@ -528,90 +501,59 @@ impl View {
         }
     }
 
-    fn rebuild_carousels(self: &Rc<Self>, data: &Rc<ManagerData>) {
+    fn rebuild_grids(self: &Rc<Self>, data: &Rc<ManagerData>) {
         let adjustment = self.scroller.vadjustment();
         let value = adjustment.value();
-        self.fill_carousels(data);
+        self.fill_grids(data);
         glib::timeout_add_local_once(Duration::from_millis(50), move || {
             adjustment.set_value(value);
         });
     }
 
-    fn fill_carousels(self: &Rc<Self>, data: &Rc<ManagerData>) {
-        for slot in [
-            Slot::CoverStatic,
-            Slot::CoverAnimated,
-            Slot::Logo,
-            Slot::Icon,
-            Slot::Hero,
-        ] {
+    fn fill_grids(self: &Rc<Self>, data: &Rc<ManagerData>) {
+        for slot in [Slot::Logo, Slot::Icon, Slot::Hero] {
             self.fill_slot(slot, data);
         }
+        self.fill_slot(cover_slot(self.cover.selected.get()), data);
     }
 
     fn fill_slot(self: &Rc<Self>, slot: Slot, data: &Rc<ManagerData>) {
         let Some(widgets) = self.widgets(slot) else {
             return;
         };
-        let scroller = carousel_scroller(&widgets.carousel);
-        let offset = scroller
-            .as_ref()
-            .map(|scroller| scroller.hadjustment().value());
         self.ui
             .stop_preview_animations_with_prefix(&format!("asset-preview:{}:", slot.key()));
-        self.local_tiles.borrow_mut().remove(slot.key());
         widgets.clear();
-        let mut candidates = Vec::new();
-        if slot.is_cover()
-            && let Some(game) = self.game()
-            && let Some(path) = current_cover(&self.dirs, &game, slot.grid_type())
-        {
-            candidates.push(Candidate {
-                url: String::new(),
-                preview: path.display().to_string(),
-                provider: i18n::tr(self.lang, "local_file").to_string(),
-                detail: path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("")
-                    .to_string(),
-                key: format!("{}:local", slot.key()),
-                local: Some(path),
-            });
-        }
-        candidates.extend(data.for_slot(slot).iter().cloned());
+        let candidates = data.for_slot(slot);
         widgets.status.set_label(if candidates.is_empty() {
             i18n::tr(self.lang, "asset_no_results")
         } else {
             ""
         });
-        for candidate in &candidates {
-            let built = self.build_candidate(slot, candidate, false);
-            if candidate.local.is_some() {
-                self.local_tiles.borrow_mut().insert(
-                    slot.key(),
-                    LocalTile {
-                        root: built.root,
-                        picture: built.picture,
-                        button: built.button,
-                        key: candidate.key.clone(),
-                    },
-                );
-            }
+        if slot.is_cover() {
+            self.cover.grid_heading.set_label(i18n::tr(
+                self.lang,
+                match slot.grid_type() {
+                    GridType::Static => "available_static_covers",
+                    GridType::Animated => "available_animated_covers",
+                },
+            ));
         }
-        let remote: Vec<_> = candidates
-            .iter()
-            .filter(|candidate| candidate.local.is_none())
-            .map(|candidate| {
-                (
-                    candidate.key.clone(),
-                    candidate.preview.clone(),
-                    candidate.url.clone(),
-                )
-            })
-            .collect();
-        if !remote.is_empty() {
+        for candidate in candidates {
+            self.build_candidate(slot, candidate);
+        }
+        if !candidates.is_empty() {
             let (width, height) = slot.thumb_size();
+            let remote = candidates
+                .iter()
+                .map(|candidate| {
+                    (
+                        candidate.key.clone(),
+                        candidate.preview.clone(),
+                        candidate.url.clone(),
+                    )
+                })
+                .collect();
             spawn_previews(
                 self.dirs.clone(),
                 remote,
@@ -621,23 +563,10 @@ impl View {
                 self.tx.clone(),
             );
         }
-        if let (Some(scroller), Some(offset)) = (scroller, offset) {
-            let adjustment = scroller.hadjustment();
-            glib::timeout_add_local_once(Duration::from_millis(50), move || {
-                adjustment.set_value(offset);
-            });
-        }
     }
 
-    fn build_candidate(
-        self: &Rc<Self>,
-        slot: Slot,
-        candidate: &Candidate,
-        prepend: bool,
-    ) -> CandidateWidgets {
-        let carousel = self
-            .carousel(slot)
-            .expect("asset manager slot has a carousel");
+    fn build_candidate(self: &Rc<Self>, slot: Slot, candidate: &Candidate) {
+        let grid = self.grid(slot).expect("asset manager slot has a grid");
         let (w, h) = slot.thumb_size();
         let overlay = gtk::Overlay::new();
         let placeholder = gtk::Image::from_icon_name("image-x-generic-symbolic");
@@ -655,31 +584,6 @@ impl View {
         self.previews
             .borrow_mut()
             .insert(candidate.key.clone(), picture.clone());
-        if let Some(path) = candidate.local.clone()
-            && slot.is_cover()
-        {
-            if slot == Slot::CoverAnimated && animated::is_animated_path(&path) {
-                self.ui.start_preview_animation(
-                    preview_animation_key(&candidate.key),
-                    picture.clone(),
-                    path.clone(),
-                    PREVIEW_ANIM_SIZE.0,
-                    PREVIEW_ANIM_SIZE.1,
-                );
-            }
-            // Decode a static first frame immediately; the animation replaces
-            // it as soon as its own worker has a frame ready.
-            let key = candidate.key.clone();
-            let dirs = self.dirs.clone();
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                if let Some(path) =
-                    thumbs::ensure_thumbnail(&dirs.cover_thumbs_dir(), &path, w as u32, h as u32)
-                {
-                    let _ = tx.send(Message::Preview { key, path });
-                }
-            });
-        }
         let button = gtk::Button::builder()
             .child(&overlay)
             .css_classes(["flat", "asset-tile"])
@@ -693,6 +597,7 @@ impl View {
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
+            .halign(gtk::Align::Start)
             .build();
         card.append(&button);
         let label = gtk::Label::builder()
@@ -702,43 +607,29 @@ impl View {
             .css_classes(["caption", "dim-label"])
             .build();
         card.append(&label);
-        if prepend {
-            carousel.prepend(&card);
-        } else {
-            carousel.append(&card);
-        }
+        grid.insert(&card, -1);
         let this = self.clone();
         let candidate = candidate.clone();
         button.connect_clicked(move |_| {
-            if let Some(path) = candidate.local.clone() {
-                this.register_cover(path, slot.grid_type());
-            } else {
-                this.apply_candidate(slot, candidate.clone());
-            }
+            this.apply_candidate(slot, candidate.clone());
         });
-        CandidateWidgets {
-            root: card,
-            picture,
-            button,
-        }
     }
 
-    fn widgets(&self, slot: Slot) -> Option<CarouselWidgets> {
-        let (carousel, status) = match slot {
-            Slot::CoverStatic => (&self.cover.static_box, &self.cover.static_status),
-            Slot::CoverAnimated => (&self.cover.animated_box, &self.cover.animated_status),
-            Slot::Logo => (&self.logo.carousel, &self.logo.status),
-            Slot::Icon => (&self.icon.carousel, &self.icon.status),
-            Slot::Hero => (&self.hero.carousel, &self.hero.status),
+    fn widgets(&self, slot: Slot) -> Option<GridWidgets> {
+        let (grid, status) = match slot {
+            Slot::CoverStatic | Slot::CoverAnimated => (&self.cover.grid, &self.cover.status),
+            Slot::Logo => (&self.logo.grid, &self.logo.status),
+            Slot::Icon => (&self.icon.grid, &self.icon.status),
+            Slot::Hero => (&self.hero.grid, &self.hero.status),
         };
-        Some(CarouselWidgets {
-            carousel: carousel.clone(),
+        Some(GridWidgets {
+            grid: grid.clone(),
             status: status.clone(),
         })
     }
 
-    fn carousel(&self, slot: Slot) -> Option<gtk::Box> {
-        self.widgets(slot).map(|widgets| widgets.carousel)
+    fn grid(&self, slot: Slot) -> Option<gtk::FlowBox> {
+        self.widgets(slot).map(|widgets| widgets.grid)
     }
 
     fn apply_candidate(self: &Rc<Self>, slot: Slot, candidate: Candidate) {
@@ -795,24 +686,7 @@ impl View {
 
     fn remove_slot(self: &Rc<Self>, slot: Slot) {
         if slot.is_cover() {
-            covers::remove_all(&self.dirs, &self.game_id);
-            {
-                let mut state = self.ui.state.borrow_mut();
-                if let Some(game) = state.library.game_mut(&self.game_id) {
-                    game.cover = None;
-                }
-            }
-            self.ui.schedule_save_library();
-            let sources_file = launcherx_core::cover_sources::sources_file(&self.dirs);
-            let mut sources = launcherx_core::cover_sources::CoverSources::open(&sources_file);
-            sources.remove(&self.game_id);
-            let _ = sources.save();
-            self.ui.forget_cover_paths(&self.game_id);
-            self.ui.reload_cover_tile(&self.game_id);
-            self.refresh_cover();
-            self.refresh_editor_cover_row();
-            self.update_local_cover(Slot::CoverStatic);
-            self.update_local_cover(Slot::CoverAnimated);
+            self.remove_cover_kind(slot.grid_type());
         } else {
             let paths = clear_asset(&self.dirs, &self.game_id, slot);
             if let Some(paths) = paths {
@@ -823,126 +697,49 @@ impl View {
         }
     }
 
-    fn update_local_cover(self: &Rc<Self>, slot: Slot) {
+    fn remove_cover_kind(self: &Rc<Self>, kind: GridType) {
         let Some(game) = self.game() else {
             return;
         };
-        let path = current_cover(&self.dirs, &game, slot.grid_type());
-        let existing = self.local_tiles.borrow_mut().remove(slot.key());
-        match (path, existing) {
-            (Some(path), Some(tile)) => {
-                let key = tile.key.clone();
-                self.previews
-                    .borrow_mut()
-                    .insert(key.clone(), tile.picture.clone());
-                tile.picture.set_paintable(None::<&gtk::gdk::Texture>);
-                let (width, height) = slot.thumb_size();
-                if slot == Slot::CoverAnimated && animated::is_animated_path(&path) {
-                    self.ui.start_preview_animation(
-                        preview_animation_key(&key),
-                        tile.picture.clone(),
-                        path.clone(),
-                        PREVIEW_ANIM_SIZE.0,
-                        PREVIEW_ANIM_SIZE.1,
-                    );
-                } else {
-                    self.ui.stop_preview_animation(&preview_animation_key(&key));
-                }
-                let dirs = self.dirs.clone();
-                let tx = self.tx.clone();
-                let thumb_key = key.clone();
-                let thumb_path = path.clone();
-                std::thread::spawn(move || {
-                    if let Some(thumb) = thumbs::ensure_thumbnail(
-                        &dirs.cover_thumbs_dir(),
-                        &thumb_path,
-                        width as u32,
-                        height as u32,
-                    ) {
-                        let _ = tx.send(Message::Preview {
-                            key: thumb_key,
-                            path: thumb,
-                        });
-                    }
-                });
-                let detail = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("");
-                tile.button.set_tooltip_text(Some(&format!(
-                    "{} · {detail}",
-                    i18n::tr(self.lang, "local_file")
-                )));
-                self.local_tiles.borrow_mut().insert(slot.key(), tile);
-                self.set_slot_status(slot, "");
+        let other = match kind {
+            GridType::Static => GridType::Animated,
+            GridType::Animated => GridType::Static,
+        };
+        covers::remove_kind(&self.dirs, &self.game_id, kind);
+        let other_path = current_cover(&self.dirs, &game, other);
+        {
+            let mut state = self.ui.state.borrow_mut();
+            if let Some(game) = state.library.game_mut(&self.game_id)
+                && game.cover.as_ref().is_some_and(|path| !path.is_file())
+            {
+                game.cover = None;
             }
-            (Some(path), None) => {
-                let detail = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                let candidate = Candidate {
-                    url: String::new(),
-                    preview: path.display().to_string(),
-                    provider: i18n::tr(self.lang, "local_file").to_string(),
-                    detail,
-                    key: format!("{}:local", slot.key()),
-                    local: Some(path),
-                };
-                let built = self.build_candidate(slot, &candidate, true);
-                self.local_tiles.borrow_mut().insert(
-                    slot.key(),
-                    LocalTile {
-                        root: built.root,
-                        picture: built.picture,
-                        button: built.button,
-                        key: candidate.key,
-                    },
-                );
-                self.set_slot_status(slot, "");
-            }
-            (None, Some(tile)) => {
-                self.ui
-                    .stop_preview_animation(&preview_animation_key(&tile.key));
-                self.previews.borrow_mut().remove(&tile.key);
-                tile.root.unparent();
-                let empty = self
-                    .data
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|data| data.for_slot(slot).is_empty());
-                self.set_slot_status(
-                    slot,
-                    if empty {
-                        i18n::tr(self.lang, "asset_no_results")
-                    } else {
-                        ""
-                    },
-                );
-            }
-            (None, None) => {}
         }
+        self.ui.schedule_save_library();
+        if other_path.is_none() {
+            let sources_file = launcherx_core::cover_sources::sources_file(&self.dirs);
+            let mut sources = launcherx_core::cover_sources::CoverSources::open(&sources_file);
+            sources.remove(&self.game_id);
+            let _ = sources.save();
+        }
+        self.ui.forget_cover_paths(&self.game_id);
+        if let Some(path) = other_path {
+            self.ui.register_cover_path(&path);
+        }
+        self.ui.reload_cover_tile(&self.game_id);
+        self.refresh_editor_cover_row();
+        self.refresh_cover_cards();
     }
 
-    fn register_cover(&self, path: PathBuf, kind: GridType) {
+    fn register_cover(&self, path: PathBuf) {
         {
             let mut state = self.ui.state.borrow_mut();
             let Some(game) = state.library.game_mut(&self.game_id) else {
                 return;
             };
-            // Static and animated covers are independent. Choosing one never
-            // changes the display preference; only the combo does.
             game.cover = Some(path.clone());
         }
         self.ui.schedule_save_library();
-        self.cover
-            .toggle
-            .set_active_name(Some(if kind == GridType::Animated {
-                "animated"
-            } else {
-                "static"
-            }));
         self.ui.register_cover_path(&path);
         {
             let dirs = self.dirs.clone();
@@ -954,7 +751,59 @@ impl View {
         }
         self.ui.reload_cover_tile(&self.game_id);
         self.refresh_editor_cover_row();
-        self.refresh_cover();
+        self.refresh_cover_cards();
+    }
+
+    fn select_cover_kind(self: &Rc<Self>, kind: GridType) {
+        if self.cover.selected.get() == kind {
+            return;
+        }
+        let previous = cover_slot(self.cover.selected.get());
+        self.cover.selected.set(kind);
+        self.ui
+            .stop_preview_animations_with_prefix(&format!("asset-preview:{}:", previous.key()));
+        self.update_cover_selection();
+        if let Some(data) = self.data.borrow().clone() {
+            self.fill_slot(cover_slot(kind), &data);
+        }
+        self.scroller.vadjustment().set_value(0.0);
+    }
+
+    fn update_cover_selection(&self) {
+        let kind = self.cover.selected.get();
+        for (button, selected) in [
+            (&self.cover.static_button, kind == GridType::Static),
+            (&self.cover.animated_button, kind == GridType::Animated),
+        ] {
+            if selected {
+                button.add_css_class("asset-current-selected");
+            } else {
+                button.remove_css_class("asset-current-selected");
+            }
+        }
+        let path = self
+            .game()
+            .and_then(|game| current_cover(&self.dirs, &game, kind));
+        self.cover.selected_label.set_label(
+            &path
+                .as_ref()
+                .map(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .unwrap_or_else(|| i18n::tr(self.lang, "no_asset").to_string()),
+        );
+        self.cover.remove.set_sensitive(path.is_some());
+        self.cover.custom.set_visible(kind == GridType::Static);
+        self.cover.grid_heading.set_label(i18n::tr(
+            self.lang,
+            match kind {
+                GridType::Static => "available_static_covers",
+                GridType::Animated => "available_animated_covers",
+            },
+        ));
     }
 
     fn refresh_editor_cover_row(&self) {
@@ -980,46 +829,41 @@ impl View {
     }
 
     fn refresh_all(&self) {
-        self.refresh_cover();
+        self.refresh_cover_cards();
         self.refresh_logo();
         self.refresh_icon();
         self.refresh_hero();
     }
 
-    fn refresh_cover(&self) {
-        let slot = self.current_slot();
+    fn refresh_cover_cards(&self) {
         let Some(game) = self.game() else {
             return;
         };
-        let path = current_cover(&self.dirs, &game, slot.grid_type()).or_else(|| {
-            current_cover(
-                &self.dirs,
-                &game,
-                match slot {
-                    Slot::CoverAnimated => GridType::Static,
-                    _ => GridType::Animated,
-                },
-            )
-        });
-        self.cover.remove.set_visible(path.is_some());
-        self.set_current_preview(
-            "current-cover".to_string(),
-            &self.cover.picture,
-            &self.cover.placeholder,
-            path.clone(),
-            Slot::CoverStatic.preview_size(),
-            true,
-        );
-        self.cover.label.set_label(
-            &path
-                .map(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("")
-                        .to_string()
-                })
-                .unwrap_or_else(|| i18n::tr(self.lang, "no_asset").to_string()),
-        );
+        for (kind, picture, placeholder, key) in [
+            (
+                GridType::Static,
+                &self.cover.static_picture,
+                &self.cover.static_placeholder,
+                "cover-static:current",
+            ),
+            (
+                GridType::Animated,
+                &self.cover.animated_picture,
+                &self.cover.animated_placeholder,
+                "cover-animated:current",
+            ),
+        ] {
+            let path = current_cover(&self.dirs, &game, kind);
+            self.set_current_preview(
+                key.to_string(),
+                picture,
+                placeholder,
+                path,
+                PREVIEW_ANIM_SIZE,
+                true,
+            );
+        }
+        self.update_cover_selection();
     }
 
     fn refresh_logo(&self) {
@@ -1045,7 +889,7 @@ impl View {
             Slot::Hero => paths.hero,
             _ => None,
         };
-        widgets.remove.set_visible(path.is_some());
+        widgets.remove.set_sensitive(path.is_some());
         self.set_current_preview(
             format!("{}:current", slot.key()),
             widgets.picture,
@@ -1148,15 +992,15 @@ impl View {
     }
 }
 
-struct CarouselWidgets {
-    carousel: gtk::Box,
+struct GridWidgets {
+    grid: gtk::FlowBox,
     status: gtk::Label,
 }
 
-impl CarouselWidgets {
+impl GridWidgets {
     fn clear(&self) {
-        while let Some(child) = self.carousel.first_child() {
-            self.carousel.remove(&child);
+        while let Some(child) = self.grid.first_child() {
+            self.grid.remove(&child);
         }
     }
 }
@@ -1170,28 +1014,10 @@ struct AssetWidgetsRef<'a> {
 
 fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     let card = card_base();
-    let toggle = adw::ToggleGroup::new();
-    let static_toggle = adw::Toggle::builder()
-        .label(i18n::tr(lang, "static"))
-        .name("static")
-        .build();
-    let animated_toggle = adw::Toggle::builder()
-        .label(i18n::tr(lang, "animated"))
-        .name("animated")
-        .build();
-    toggle.add(static_toggle);
-    toggle.add(animated_toggle);
-    toggle.set_active_name(Some("static"));
-    let head = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(12)
-        .halign(gtk::Align::End)
-        .build();
-    head.append(&toggle);
-    card.append(&head);
-
-    let (preview_box, picture, placeholder) = preview_box(Slot::CoverStatic.preview_size());
-    let label = gtk::Label::builder()
+    let (static_button, static_picture, static_placeholder) = current_cover_card(lang, "static");
+    let (animated_button, animated_picture, animated_placeholder) =
+        current_cover_card(lang, "animated");
+    let selected_label = gtk::Label::builder()
         .label(i18n::tr(lang, "no_asset"))
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .xalign(0.0)
@@ -1211,53 +1037,6 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         .build();
     actions.append(&custom);
     actions.append(&remove);
-    let info = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .hexpand(true)
-        .build();
-    info.append(&label);
-    info.append(&actions);
-
-    let static_box = carousel_box();
-    let animated_box = carousel_box();
-    let stack = gtk::Stack::builder()
-        .transition_type(gtk::StackTransitionType::Crossfade)
-        .transition_duration(160)
-        .hexpand(true)
-        .build();
-    let static_status = carousel_status(lang);
-    let animated_status = carousel_status(lang);
-    let static_page = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .build();
-    static_page.append(&carousel_scroll(&static_box));
-    static_page.append(&static_status);
-    let animated_page = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .build();
-    animated_page.append(&carousel_scroll(&animated_box));
-    animated_page.append(&animated_status);
-    stack.add_named(&static_page, Some("static"));
-    stack.add_named(&animated_page, Some("animated"));
-    let right = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .hexpand(true)
-        .build();
-    right.append(&info);
-    right.append(&available_heading(lang));
-    right.append(&stack);
-    let current = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(16)
-        .build();
-    current.append(&preview_box);
-    current.append(&right);
-    card.append(&current);
-
     let preference_model = gtk::StringList::new(&[
         i18n::tr(lang, "use_global_setting"),
         i18n::tr(lang, "static"),
@@ -1275,28 +1054,81 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         .build();
     let preference_group = adw::PreferencesGroup::new();
     preference_group.add(&preference);
-    card.append(&preference_group);
+    let settings = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .hexpand(true)
+        .valign(gtk::Align::Start)
+        .build();
+    settings.append(&selected_label);
+    settings.append(&actions);
+    settings.append(&preference_group);
+    let top = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(14)
+        .build();
+    top.append(&static_button);
+    top.append(&animated_button);
+    top.append(&settings);
+    card.append(&top);
 
+    let grid_heading = available_heading(lang);
+    let grid = grid_box();
+    let status = grid_status(lang);
+    card.append(&grid_heading);
+    card.append(&grid);
+    card.append(&status);
     CoverWidgets {
         root: card,
-        picture,
-        placeholder,
-        label,
-        stack,
-        static_box,
-        animated_box,
-        static_status,
-        animated_status,
-        toggle,
+        static_button,
+        animated_button,
+        static_picture,
+        static_placeholder,
+        animated_picture,
+        animated_placeholder,
+        selected_label,
+        grid_heading,
+        grid,
+        status,
         preference,
         custom,
         remove,
+        selected: Cell::new(GridType::Static),
     }
+}
+
+fn current_cover_card(lang: Lang, title_key: &str) -> (gtk::Button, gtk::Picture, gtk::Image) {
+    let (preview_box, picture, placeholder) = preview_box(Slot::CoverStatic.preview_size());
+    let label = gtk::Label::builder()
+        .label(i18n::tr(lang, title_key))
+        .halign(gtk::Align::Center)
+        .css_classes(["caption"])
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    content.append(&preview_box);
+    content.append(&label);
+    let button = gtk::Button::builder()
+        .css_classes(["flat", "asset-current", "asset-current-button"])
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .child(&content)
+        .build();
+    (button, picture, placeholder)
 }
 
 fn build_asset_card(lang: Lang, slot: Slot) -> AssetWidgets {
     let card = card_base();
     let (preview_box, picture, placeholder) = preview_box(slot.preview_size());
+    let current = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .css_classes(["asset-current"])
+        .build();
+    current.append(&preview_box);
     let label = gtk::Label::builder()
         .label(i18n::tr(lang, "no_asset"))
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
@@ -1312,37 +1144,32 @@ fn build_asset_card(lang: Lang, slot: Slot) -> AssetWidgets {
         .css_classes(["flat", "destructive-action"])
         .build();
     actions.append(&remove);
-    let info = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .hexpand(true)
-        .build();
-    info.append(&label);
-    info.append(&actions);
-    let carousel = carousel_box();
-    let status = carousel_status(lang);
-    let right = gtk::Box::builder()
+    let settings = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
         .hexpand(true)
+        .valign(gtk::Align::Start)
         .build();
-    right.append(&info);
-    right.append(&available_heading(lang));
-    right.append(&carousel_scroll(&carousel));
-    right.append(&status);
-    let current = gtk::Box::builder()
+    settings.append(&label);
+    settings.append(&actions);
+    let top = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(16)
+        .spacing(14)
         .build();
-    current.append(&preview_box);
-    current.append(&right);
-    card.append(&current);
+    top.append(&current);
+    top.append(&settings);
+    card.append(&top);
+    card.append(&available_heading(lang));
+    let grid = grid_box();
+    card.append(&grid);
+    let status = grid_status(lang);
+    card.append(&status);
     AssetWidgets {
         root: card,
         picture,
         placeholder,
         label,
-        carousel,
+        grid,
         status,
         remove,
     }
@@ -1399,42 +1226,26 @@ fn overlay_into_box(overlay: gtk::Overlay) -> gtk::Box {
     box_
 }
 
-fn carousel_box() -> gtk::Box {
-    gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(10)
+fn grid_box() -> gtk::FlowBox {
+    gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .column_spacing(10)
+        .row_spacing(10)
         .margin_top(2)
         .margin_bottom(2)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Start)
+        .css_classes(["asset-grid"])
         .build()
 }
 
-fn carousel_status(lang: Lang) -> gtk::Label {
+fn grid_status(lang: Lang) -> gtk::Label {
     gtk::Label::builder()
         .label(i18n::tr(lang, "asset_loading"))
         .xalign(0.0)
         .css_classes(["caption", "dim-label"])
         .build()
-}
-
-fn carousel_scroll(carousel: &gtk::Box) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .hexpand(true)
-        .child(carousel)
-        .build()
-}
-
-fn carousel_scroller(carousel: &gtk::Box) -> Option<gtk::ScrolledWindow> {
-    let mut parent = carousel.parent();
-    while let Some(widget) = parent {
-        if let Ok(scroller) = widget.clone().downcast::<gtk::ScrolledWindow>() {
-            return Some(scroller);
-        }
-        parent = widget.parent();
-    }
-    None
 }
 
 fn current_cover(
@@ -1607,7 +1418,6 @@ fn spawn_load(
                         .extend(grids.into_iter().take(14).map(|grid| Candidate {
                             preview: grid_thumb(&grid),
                             key: format!("cover-static:{}", grid.url),
-                            local: None,
                             provider: "SteamGridDB".to_string(),
                             detail: format!("{}×{}", grid.width, grid.height),
                             url: grid.url,
@@ -1625,7 +1435,6 @@ fn spawn_load(
                                 // video that GtkPicture cannot render.
                                 preview: grid.url.clone(),
                                 key: format!("cover-animated:{}", grid.url),
-                                local: None,
                                 provider: "SteamGridDB".to_string(),
                                 detail: format!("{}×{}", grid.width, grid.height),
                                 url: grid.url,
@@ -1644,7 +1453,6 @@ fn spawn_load(
                                     asset.thumb.clone()
                                 },
                                 key: format!("{}:{}", asset_key(kind), asset.url),
-                                local: None,
                                 provider: "SteamGridDB".to_string(),
                                 detail: format!("{}×{}", asset.width, asset.height),
                                 url: asset.url,
@@ -1664,7 +1472,6 @@ fn spawn_load(
                 data.covers_static.push(Candidate {
                     preview: url.clone(),
                     key: format!("cover-static:{url}"),
-                    local: None,
                     provider: "Steam".to_string(),
                     detail: String::new(),
                     url,
@@ -1674,7 +1481,6 @@ fn spawn_load(
                 data.logos.push(Candidate {
                     preview: url.clone(),
                     key: format!("logos:{url}"),
-                    local: None,
                     provider: "Steam".to_string(),
                     detail: String::new(),
                     url,
@@ -1684,7 +1490,6 @@ fn spawn_load(
                 data.icons.push(Candidate {
                     preview: url.clone(),
                     key: format!("icons:{url}"),
-                    local: None,
                     provider: "Steam".to_string(),
                     detail: String::new(),
                     url,
@@ -1694,7 +1499,6 @@ fn spawn_load(
                 data.heroes.push(Candidate {
                     preview: url.clone(),
                     key: format!("heroes:{url}"),
-                    local: None,
                     provider: "Steam".to_string(),
                     detail: String::new(),
                     url,

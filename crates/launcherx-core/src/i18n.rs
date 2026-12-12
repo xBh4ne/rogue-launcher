@@ -488,6 +488,14 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Available artwork",
             It => "Artwork disponibili",
         },
+        "available_static_covers" => match lang {
+            En => "Available static covers",
+            It => "Copertine statiche disponibili",
+        },
+        "available_animated_covers" => match lang {
+            En => "Available animated covers",
+            It => "Copertine animate disponibili",
+        },
         "use_global_setting" => match lang {
             En => "Use global setting",
             It => "Usa impostazione globale",
@@ -497,8 +505,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Tipo copertina",
         },
         "cover_display_sub" => match lang {
-            En => "Desktop only; Big Picture always uses static artwork",
-            It => "Solo desktop; Big Picture usa sempre artwork statico",
+            En => "Desktop only",
+            It => "Solo desktop",
         },
         "custom_image" => match lang {
             En => "Choose from file…",
@@ -507,10 +515,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "no_asset" => match lang {
             En => "Not set",
             It => "Non impostata",
-        },
-        "local_file" => match lang {
-            En => "Local file",
-            It => "File locale",
         },
         "asset_loading" => match lang {
             En => "Loading available artwork…",
