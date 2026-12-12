@@ -440,8 +440,12 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Overlay {
     edit.set_focus_on_click(false);
     let edit_ui = ui.clone();
     let edit_id = game.id.clone();
+    let edit_card = button.clone();
     edit.connect_clicked(move |_| {
         tracing::info!("tile pencil: editing {edit_id}");
+        // Keep focus on the card, never on the pencil: the editor restores the
+        // focus it was opened from, and a focused pencil would stay visible.
+        edit_card.grab_focus();
         dialogs::open_editor(edit_ui.clone(), &edit_id);
     });
 
