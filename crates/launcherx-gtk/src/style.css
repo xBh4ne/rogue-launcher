@@ -147,7 +147,7 @@ window {
 }
 
 .tile:hover .tile-edit,
-.tile-edit:focus {
+.tile-edit:focus-visible {
   opacity: 1;
 }
 

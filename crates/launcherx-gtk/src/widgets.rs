@@ -435,6 +435,9 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Overlay {
         .margin_end(8)
         .css_classes(["flat", "tile-edit"])
         .build();
+    // A click on the pencil opens the editor; it must not keep focus when the
+    // dialog closes, or the CSS focus style would leave it visible on the card.
+    edit.set_focus_on_click(false);
     let edit_ui = ui.clone();
     let edit_id = game.id.clone();
     edit.connect_clicked(move |_| {
