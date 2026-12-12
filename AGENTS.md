@@ -251,7 +251,7 @@ accounts, no logins, no game installation/update management.
   (four panes), while Steam/Epic/Local/Online-fix use the bundled marks instead
   of theme icons, so every install sees the same marks; never rely on the
   `EpicGamesLauncher` or `input-gaming-symbolic` icons from the system theme.
-  At the bottom of the column a dim, left-aligned version button (`v1.0.41`)
+  At the bottom of the column a dim, left-aligned version button (`v1.1.0`)
   opens the About dialog; About is only in the sidebar. Left click launches;
   the small pencil that appears on hover in the top-right opens the editor. The
   grid header keeps the reload action (Ctrl+R) on the content side, so it
