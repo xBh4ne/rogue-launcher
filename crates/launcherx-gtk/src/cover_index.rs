@@ -93,3 +93,45 @@ pub(crate) fn cover_path_for(index: &CoverIndex, game: &Game, animated: bool) ->
         .resolve(game, animated)
         .or_else(|| game.cover.clone().filter(|path| path.is_file()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use launcherx_core::model::{LaunchMode, Source};
+
+    #[test]
+    fn selects_the_requested_kind_and_falls_back_to_the_other() {
+        let root = tempfile::tempdir().unwrap();
+        let static_path = root.path().join("steam-1-static.jpg");
+        let animated_path = root.path().join("steam-1-animated.webp");
+        std::fs::write(&static_path, b"static").unwrap();
+        std::fs::write(&animated_path, b"animated").unwrap();
+
+        let mut game = Game::new("steam:1", "Game", Source::Steam, LaunchMode::Steam);
+        let index = CoverIndex::scan(root.path());
+        assert_eq!(
+            cover_path_for(&index, &game, false),
+            Some(static_path.clone())
+        );
+        assert_eq!(
+            cover_path_for(&index, &game, true),
+            Some(animated_path.clone())
+        );
+
+        // The library path wins only when it matches the requested kind.
+        game.cover = Some(animated_path.clone());
+        assert_eq!(
+            cover_path_for(&index, &game, false),
+            Some(static_path.clone())
+        );
+        game.cover = Some(static_path.clone());
+        assert_eq!(
+            cover_path_for(&index, &game, true),
+            Some(animated_path.clone())
+        );
+
+        std::fs::remove_file(&animated_path).unwrap();
+        let index = CoverIndex::scan(root.path());
+        assert_eq!(cover_path_for(&index, &game, true), Some(static_path));
+    }
+}

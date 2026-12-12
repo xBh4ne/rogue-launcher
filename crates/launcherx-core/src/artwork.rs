@@ -9,7 +9,7 @@
 //! downloaded once, cached on disk and described by a small JSON index, so
 //! selecting a game again never touches the network.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -82,6 +82,10 @@ impl Default for ArtworkFile {
 pub struct ArtworkCache {
     path: PathBuf,
     file: ArtworkFile,
+    /// Entries changed since `open`. `save` merges only these into the current
+    /// file, so the manager and the background artwork worker cannot overwrite
+    /// each other's games with a stale in-memory copy.
+    dirty: BTreeSet<String>,
 }
 
 impl ArtworkCache {
@@ -91,11 +95,27 @@ impl ArtworkCache {
             .ok()
             .and_then(|text| serde_json::from_str::<ArtworkFile>(&text).ok())
             .unwrap_or_default();
-        Self { path, file }
+        Self {
+            path,
+            file,
+            dirty: BTreeSet::new(),
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.file)
+        if self.dirty.is_empty() {
+            return Ok(());
+        }
+        let mut file = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ArtworkFile>(&text).ok())
+            .unwrap_or_default();
+        for id in &self.dirty {
+            if let Some(entry) = self.file.games.get(id) {
+                file.games.insert(id.clone(), entry.clone());
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&file)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
         write_atomic(&self.path, &bytes, false)
     }
@@ -106,6 +126,7 @@ impl ArtworkCache {
 
     pub fn set(&mut self, game_id: &str, entry: ArtworkEntry) {
         self.file.games.insert(game_id.to_string(), entry);
+        self.dirty.insert(game_id.to_string());
     }
 
     /// All usable asset paths, for the Big Picture startup index.
@@ -447,6 +468,27 @@ mod tests {
         let paths = existing.get("local:1").expect("entry");
         assert_eq!(paths.logo.as_ref(), Some(&logo));
         assert!(paths.hero.is_none());
+    }
+
+    #[test]
+    fn save_merges_entries_written_by_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.json");
+        let entry = || ArtworkEntry {
+            sgdb_id: None,
+            checked_at: now_unix(),
+            paths: ArtworkPaths::default(),
+            failed: false,
+        };
+        let mut first = ArtworkCache::open(&index);
+        let mut second = ArtworkCache::open(&index);
+        first.set("local:1", entry());
+        first.save().unwrap();
+        second.set("local:2", entry());
+        second.save().unwrap();
+        let cache = ArtworkCache::open(&index);
+        assert!(cache.get("local:1").is_some());
+        assert!(cache.get("local:2").is_some());
     }
 
     #[test]

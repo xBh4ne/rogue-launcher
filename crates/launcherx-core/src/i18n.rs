@@ -124,6 +124,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Toggle categories",
             It => "Mostra/nascondi categorie",
         },
+        "show_categories" => match lang {
+            En => "Show categories",
+            It => "Mostra categorie",
+        },
         "add_folder" => match lang {
             En => "Add a folder of games",
             It => "Aggiungi una cartella di giochi",
@@ -132,10 +136,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Rescan installed games",
             It => "Riscansiona i giochi installati",
         },
-        "main_menu" => match lang {
-            En => "Main menu",
-            It => "Menu principale",
-        },
         "preferences" => match lang {
             En => "Preferences",
             It => "Preferenze",
@@ -143,10 +143,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "about" => match lang {
             En => "About Rogue Launcher",
             It => "Informazioni su Rogue Launcher",
-        },
-        "quit" => match lang {
-            En => "Quit",
-            It => "Esci",
         },
 
         // Grid / list.
@@ -169,10 +165,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "no_matches" => match lang {
             En => "No matches",
             It => "Nessun risultato",
-        },
-        "tile_tooltip" => match lang {
-            En => "Left click: play · Right click: edit",
-            It => "Clic sinistro: avvia · Clic destro: modifica",
         },
         "edit_game" => match lang {
             En => "Edit game",
@@ -272,27 +264,9 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Use this executable",
             It => "Usa questo eseguibile",
         },
-        "automatic_cover" => match lang {
-            En => "Automatic cover",
-            It => "Copertina automatica",
-        },
-        "automatic_cover_desc" => match lang {
-            En => {
-                "Replace a manually chosen cover with the best online result for the current title."
-            }
-            It => {
-                "Sostituisce una copertina scelta manualmente con il miglior risultato online per il titolo attuale."
-            }
-        },
-        "restore" => match lang {
-            En => "Restore",
-            It => "Ripristina",
-        },
         "manual_cover_kept" => match lang {
-            En => "Manual cover kept. Use “Restore” to search again automatically.",
-            It => {
-                "Copertina manuale conservata. Usa “Ripristina” per cercarne una automaticamente."
-            }
+            En => "Manual cover kept.",
+            It => "Copertina manuale conservata.",
         },
         "executable" => match lang {
             En => "Executable",
@@ -456,10 +430,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "None",
             It => "Nessuna",
         },
-        "browse_covers" => match lang {
-            En => "Browse covers…",
-            It => "Sfoglia copertine…",
-        },
         "actions" => match lang {
             En => "Actions",
             It => "Azioni",
@@ -481,27 +451,7 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Annulla",
         },
 
-        // Cover picker.
-        "choose_a_cover" => match lang {
-            En => "Choose a cover",
-            It => "Scegli una copertina",
-        },
-        "search_steamgriddb" => match lang {
-            En => "Search SteamGridDB",
-            It => "Cerca su SteamGridDB",
-        },
-        "picker_search_placeholder" => match lang {
-            En => "Search all cover sources",
-            It => "Cerca in tutte le fonti",
-        },
-        "picker_searching" => match lang {
-            En => "Searching cover sources…",
-            It => "Ricerca nelle fonti delle copertine…",
-        },
-        "picker_no_results" => match lang {
-            En => "No usable cover found. Try a different title.",
-            It => "Nessuna copertina utilizzabile. Prova un titolo diverso.",
-        },
+        // Cover manager.
         "static" => match lang {
             En => "Static",
             It => "Statica",
@@ -510,13 +460,77 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Animated",
             It => "Animata",
         },
-        "set_api_key_first" => match lang {
-            En => "Set a SteamGridDB API key in Preferences first",
-            It => "Imposta prima una chiave API SteamGridDB nelle Preferenze",
+        "cover_manager" => match lang {
+            En => "Cover manager",
+            It => "Gestore copertine",
         },
-        "downloading_cover" => match lang {
-            En => "Downloading cover…",
-            It => "Scaricamento copertina…",
+        "manage_covers" => match lang {
+            En => "Manage covers…",
+            It => "Gestisci copertine…",
+        },
+        "desktop_cover" => match lang {
+            En => "Desktop cover",
+            It => "Copertina desktop",
+        },
+        "title_logo" => match lang {
+            En => "Title logo",
+            It => "Logo del titolo",
+        },
+        "square_icon" => match lang {
+            En => "Square icon",
+            It => "Icona quadrata",
+        },
+        "background_art" => match lang {
+            En => "Background",
+            It => "Sfondo",
+        },
+        "big_picture_artwork" => match lang {
+            En => "Big Picture artwork",
+            It => "Artwork Big Picture",
+        },
+        "available_artwork" => match lang {
+            En => "Available artwork",
+            It => "Artwork disponibili",
+        },
+        "use_global_setting" => match lang {
+            En => "Use global setting",
+            It => "Usa impostazione globale",
+        },
+        "cover_display" => match lang {
+            En => "Cover display",
+            It => "Tipo copertina",
+        },
+        "cover_display_sub" => match lang {
+            En => "Desktop only; Big Picture always uses static artwork",
+            It => "Solo desktop; Big Picture usa sempre artwork statico",
+        },
+        "custom_image" => match lang {
+            En => "Choose from file…",
+            It => "Scegli da file…",
+        },
+        "no_asset" => match lang {
+            En => "Not set",
+            It => "Non impostata",
+        },
+        "local_file" => match lang {
+            En => "Local file",
+            It => "File locale",
+        },
+        "asset_loading" => match lang {
+            En => "Loading available artwork…",
+            It => "Caricamento artwork disponibili…",
+        },
+        "asset_no_results" => match lang {
+            En => "No other artwork found",
+            It => "Nessun altro artwork trovato",
+        },
+        "asset_applying" => match lang {
+            En => "Applying…",
+            It => "Applicazione…",
+        },
+        "apply_asset_failed" => match lang {
+            En => "Could not apply the image",
+            It => "Impossibile applicare l'immagine",
         },
 
         // Cover update progress and summary.
@@ -609,22 +623,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => {
                 "Le copertine che nessuna fonte abilitata trova più verranno rimosse, comprese quelle di un provider disattivato. Le copertine scelte manualmente restano."
             }
-        },
-        "bp_refresh_missing" => match lang {
-            En => "Download missing covers",
-            It => "Scarica le copertine mancanti",
-        },
-        "bp_refresh_missing_sub" => match lang {
-            En => "Games without a cover, existing art untouched",
-            It => "Solo i giochi senza copertina, senza toccare le altre",
-        },
-        "bp_refresh_all" => match lang {
-            En => "Re-download all covers",
-            It => "Riscarica tutte le copertine",
-        },
-        "bp_refresh_all_sub" => match lang {
-            En => "Search again and remove covers no enabled source finds",
-            It => "Cerca di nuovo e rimuove le copertine che nessuna fonte abilitata trova",
         },
         "retry_missing" => match lang {
             En => "Retry missing covers",
@@ -923,8 +921,8 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Copertine animate",
         },
         "animated_covers_sub" => match lang {
-            En => "Use animated grids when available (WebP/APNG)",
-            It => "Usa griglie animate quando disponibili (WebP/APNG)",
+            En => "Default for the desktop grid; each game can override it",
+            It => "Predefinito per la griglia desktop; ogni gioco può sostituirlo",
         },
         "sgdb_key" => match lang {
             En => "SteamGridDB API key (local only)",
@@ -932,7 +930,7 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         },
         "sgdb_key_desc" => match lang {
             En => {
-                "Required for SteamGridDB grids and the cover picker. Create a key in your SteamGridDB account settings."
+                "Required for SteamGridDB art and cover search. Create a key in your SteamGridDB account settings."
             }
             It => {
                 "Necessaria per le griglie SteamGridDB e per Sfoglia copertine. Crea una chiave nelle impostazioni del tuo account SteamGridDB."
@@ -1059,18 +1057,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         "exit_big_picture" => match lang {
             En => "Exit Big Picture",
             It => "Esci da Big Picture",
-        },
-        "bp_exit_confirm_title" => match lang {
-            En => "Exit Big Picture?",
-            It => "Uscire da Big Picture?",
-        },
-        "bp_exit_confirm_body" => match lang {
-            En => "Return to the desktop?",
-            It => "Tornare al desktop?",
-        },
-        "bp_exit_running" => match lang {
-            En => "A game is still running. Leaving Big Picture will not stop it.",
-            It => "Un gioco è ancora in esecuzione. Uscire da Big Picture non lo interromperà.",
         },
         "bp_home" => match lang {
             En => "Home",

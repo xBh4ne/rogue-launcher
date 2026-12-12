@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::settings::CoverType;
+
 /// Metadata keys stored in [`Game::meta`].
 pub mod meta {
     /// Canonical folder that contains the game (used for local games).
@@ -118,6 +120,10 @@ pub struct Game {
     pub online_fix: bool,
     #[serde(default)]
     pub cover: Option<PathBuf>,
+    /// Desktop cover style for this game. `None` follows the global setting;
+    /// Big Picture always uses the static cover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_type: Option<CoverType>,
     /// Remote cover location (Epic catalog art, Steam CDN, ...).
     #[serde(default)]
     pub cover_url: Option<String>,
@@ -153,11 +159,17 @@ impl Game {
             overrides: String::new(),
             online_fix: false,
             cover: None,
+            cover_type: None,
             cover_url: None,
             hidden: false,
             last_played: 0,
             meta: BTreeMap::new(),
         }
+    }
+
+    /// Cover style used by the desktop grid for this game.
+    pub fn desktop_cover_type(&self, global: CoverType) -> CoverType {
+        self.cover_type.unwrap_or(global)
     }
 
     pub fn meta_str(&self, key: &str) -> Option<&str> {
@@ -265,6 +277,24 @@ mod tests {
         );
         windows.executable = Some(std::path::PathBuf::from("/games/game.exe"));
         assert_eq!(windows.effective_launch_mode(), LaunchMode::Umu);
+    }
+
+    #[test]
+    fn desktop_cover_type_follows_the_per_game_override() {
+        let mut game = Game::new("local:1", "Game", Source::Local, LaunchMode::Native);
+        assert_eq!(
+            game.desktop_cover_type(CoverType::Animated),
+            CoverType::Animated
+        );
+        game.cover_type = Some(CoverType::Static);
+        assert_eq!(
+            game.desktop_cover_type(CoverType::Animated),
+            CoverType::Static
+        );
+        assert_eq!(
+            game.desktop_cover_type(CoverType::Static),
+            CoverType::Static
+        );
     }
 
     #[test]

@@ -82,4 +82,16 @@ rm -f "$output"
 echo "Creating $output..."
 ARCH=x86_64 "$appimagetool" "$appdir" "$output"
 chmod +x "$output"
+
+# The font is loaded from the squashfs at runtime. Verify that compression did
+# not alter it, so a corrupt glyph cannot be blamed on packaging later.
+verify="$work/verify"
+mkdir -p "$verify"
+(
+  cd "$verify"
+  "$output" --appimage-extract >/dev/null 2>&1
+)
+cmp "$verify/squashfs-root/usr/share/rogue-launcher/fonts/Nunito-Variable.ttf" \
+  "$root/assets/fonts/Nunito-Variable.ttf"
+echo "Verified the bundled font after squashfs extraction."
 echo "Built $output"

@@ -15,7 +15,6 @@
 mod browser;
 mod cards;
 mod detail;
-mod exit_confirm;
 mod home;
 mod layers;
 mod logo;
@@ -258,7 +257,6 @@ pub(crate) struct BigPicture {
     pub(crate) detail: Detail,
     pub(crate) settings: Rc<SettingsPage>,
 
-    exit_confirm: exit_confirm::ExitConfirm,
     search: Rc<SearchOverlay>,
     search_open: Cell<bool>,
     /// Saved result context when a game was opened from search.
@@ -326,7 +324,22 @@ pub(crate) fn enter(ui: &Rc<Ui>) {
         Some(bp) => bp,
         None => {
             let bp = BigPicture::new(ui.clone());
-            ui.app_stack.add_named(&bp.page, Some("bp"));
+            // The console page sizes its backdrops to the full window, so it
+            // must not contribute to the stack's minimum size while hidden.
+            // Host it in an overlay whose measured child is empty: the stack
+            // can allocate the host normally, and the page still gets the full
+            // allocation when it is the visible child.
+            let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let host = gtk::Overlay::builder()
+                .hexpand(true)
+                .vexpand(true)
+                .halign(gtk::Align::Fill)
+                .valign(gtk::Align::Fill)
+                .child(&spacer)
+                .build();
+            host.add_overlay(&bp.page);
+            host.set_measure_overlay(&bp.page, false);
+            ui.app_stack.add_named(&host, Some("bp"));
             ui.set_big_picture(bp.clone());
             bp
         }
@@ -458,7 +471,6 @@ impl BigPicture {
         let browser = Browser::new(lang);
         let detail = Detail::new(lang);
         let settings = Rc::new(SettingsPage::new(lang));
-        let exit_confirm = exit_confirm::ExitConfirm::new(lang, &ui.window);
         let search = Rc::new(SearchOverlay::new(lang));
 
         let stack = gtk::Stack::builder()
@@ -595,7 +607,6 @@ impl BigPicture {
             browser,
             detail,
             settings,
-            exit_confirm,
             search,
             search_open: Cell::new(false),
             search_return: RefCell::new(None),
@@ -674,7 +685,7 @@ impl BigPicture {
         let weak = Rc::downgrade(self);
         self.topbar
             .exit
-            .connect_clicked(move |_| upgrade(&weak, |bp| bp.show_exit_confirmation()));
+            .connect_clicked(move |_| upgrade(&weak, |bp| bp.deactivate()));
 
         for (index, widget) in self.topbar.widgets().into_iter().enumerate() {
             let weak = Rc::downgrade(self);
@@ -687,20 +698,6 @@ impl BigPicture {
                 }
             });
         }
-
-        let weak = Rc::downgrade(self);
-        self.exit_confirm.cancel_button().connect_clicked(move |_| {
-            if let Some(bp) = weak.upgrade() {
-                bp.exit_confirm.hide();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.exit_confirm.exit_button().connect_clicked(move |_| {
-            if let Some(bp) = weak.upgrade() {
-                bp.exit_confirm.hide();
-                bp.deactivate();
-            }
-        });
 
         // Keyboard fallback: arrows, Enter, Escape and shortcuts. Events going
         // to a text field are left alone so typing never navigates.
@@ -1168,8 +1165,11 @@ impl BigPicture {
         self.seen_generation.set(ui.content_generation.get());
         self.lang.set(ui.lang());
         ui.pause_animations();
-        ui.window.fullscreen();
         ui.app_stack.set_visible_child_name("bp");
+        // Show the page before asking for fullscreen. A pending fullscreen
+        // configure can otherwise stall the first layout of the incoming page
+        // on compositors that answer asynchronously.
+        ui.window.fullscreen();
         self.update_size(ui.window.width());
         self.apply_visual_settings();
         self.home.mark_dirty();
@@ -1225,8 +1225,8 @@ impl BigPicture {
         *self.bg_game.borrow_mut() = None;
         *self.hero_game.borrow_mut() = None;
         *self.home_blur_game.borrow_mut() = None;
-        self.exit_confirm.hide();
         self.ui.app_stack.set_visible_child_name("desktop");
+        self.ui.start_desktop_gamepad_watch();
         if !self.was_fullscreen.get() {
             // `unfullscreen()` alone leaves the window at the monitor size on
             // some compositors and the desktop comes back enlarged and
@@ -1407,21 +1407,6 @@ impl BigPicture {
             return;
         }
         self.root.add_css_class("bp-controller-input");
-        if self.exit_confirm.is_visible() {
-            match event {
-                PadEvent::Direction { pressed: true, .. } => self.exit_confirm.navigate(),
-                PadEvent::Button {
-                    button: Button::South,
-                    pressed: true,
-                } => self.exit_confirm.activate(),
-                PadEvent::Button {
-                    button: Button::East | Button::Back,
-                    pressed: true,
-                } => self.exit_confirm.back(),
-                _ => {}
-            }
-            return;
-        }
         if self.search_open.get() {
             match event {
                 PadEvent::Direction {
@@ -1968,17 +1953,6 @@ impl BigPicture {
         self.content_focus.borrow_mut().take();
     }
 
-    fn show_exit_confirmation(self: &Rc<Self>) {
-        tracing::debug!("Big Picture exit confirmation requested");
-        let lang = self.lang();
-        let mut body = i18n::tr(lang, "bp_exit_confirm_body").to_string();
-        if self.ui.has_running_game() {
-            body.push('\n');
-            body.push_str(i18n::tr(lang, "bp_exit_running"));
-        }
-        self.exit_confirm.show(&body);
-    }
-
     fn update_nav(self: &Rc<Self>) {
         let screen = self.screen.get();
         self.topbar.home.set_active(screen == Screen::Home);
@@ -2495,7 +2469,9 @@ impl BigPicture {
         }
         self.artwork_requested.borrow_mut().remove(game_id);
         let paths = paths.existing();
-        if !paths.is_empty() {
+        if paths.is_empty() {
+            self.artwork.borrow_mut().remove(game_id);
+        } else {
             self.artwork
                 .borrow_mut()
                 .insert(game_id.to_string(), paths.clone());

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.38-brightgreen?style=flat-square" alt="Download 1.0.38"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.39-brightgreen?style=flat-square" alt="Download 1.0.39"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -36,11 +36,11 @@ path.
 
 <p align="center">
   <img src="docs/screenshots/desktop-preferences.jpg" width="49%" alt="Preferences">
-  <img src="docs/screenshots/desktop-cover-picker.jpg" width="49%" alt="Cover picker">
+  <img src="docs/screenshots/desktop-cover-manager.jpg" width="49%" alt="Cover manager">
   <br>
   <sub><b>Preferences</b>: engine, folders, sources and covers</sub>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><b>Cover picker</b>: every provider, with source and resolution</sub>
+  <sub><b>Cover manager</b>: current art and provider carousels</sub>
 </p>
 
 ### Big Picture
@@ -109,9 +109,8 @@ path.
 - **Covers** from SteamGridDB and Steam itself, tried in the configured order
   with automatic fallback. Steam needs no account and no API
   key: it uses the public storefront database and matches local and Epic games
-  by title, so a fresh install gets covers for the whole library immediately. The manual picker queries all enabled sources
-  in parallel and shows each result with its preview, source and resolution as
-  soon as it arrives. Two adjacent actions sit in **Preferences → Covers**:
+  by title, so a fresh install gets covers for the whole library immediately.
+  Two adjacent actions sit in **Preferences → Covers**:
   **Missing** downloads only games without art, **Re-download all** searches
   every game again and removes the covers that no enabled source can find any
   more, so disabling a provider really clears its art. Both run on worker
@@ -121,12 +120,22 @@ path.
   cached on disk, and off-screen or modal-covered grids pause). If an animated
   grid is missing, a static one is used instead. Epic games can also use their
   official catalog art without an API key.
+  Each game has a **cover manager** in its editor: separate static and animated
+  carousels with animated previews, a per-game **Default / Static / Animated**
+  desktop preference, and a custom static cover from disk. Choosing static or
+  animated art never changes the display preference; only its own control does.
+  Applying art updates only that carousel tile, so the dialog stays responsive.
+  The same panel manages the Big Picture title logo, square icon and hero
+  background with their own carousels. Big Picture itself never edits covers and
+  always uses static artwork.
 - **Desktop grid.** Covers use a desktop-only **Small / Medium / Large** preset
   as their base width; the number of columns
   follows the window width and the tiles stretch so every row ends flush. Tiles
   are just the cover: the game name fades in on hover over a dark bottom
   gradient and scrolls when too long, with a launching spinner during the
-  session. Left-click a tile to play, right-click it to edit.
+  session. Left-click a tile to play; the small pencil that appears in the
+  top-right corner on hover opens the editor. The version number at the bottom
+  left of the sidebar opens About.
 - **Big Picture.** A PS5-inspired, fullscreen, controller-first presentation of
   the same library. Home shows an unfiltered horizontal rail with every game
   (most recently played first), a full-bleed SteamGridDB hero, a transparent
@@ -311,14 +320,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.38-x86_64.AppImage`).
+(`RogueLauncher-1.0.39-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.38-x86_64.AppImage
-./RogueLauncher-1.0.38-x86_64.AppImage
+chmod +x RogueLauncher-1.0.39-x86_64.AppImage
+./RogueLauncher-1.0.39-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -330,7 +339,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.38-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.39-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
@@ -360,8 +369,10 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    automatically from local data; nothing needs to be logged in. Press
    `Ctrl+R` (or the reload button) to rescan at any time.
 2. **Browse the library.** The sidebar filters by source, and the search
-   button filters the library live. `Ctrl+B` shows/hides the sidebar.
-   Left-click a tile to play, right-click it to edit.
+   button expands an inline search field (`Ctrl+K` or `Ctrl+F` focuses it)
+   that filters the library live and closes when focus moves elsewhere.
+   `Ctrl+B` shows/hides the sidebar.
+   Left-click a tile to play; the pencil that appears on hover opens the editor.
 3. **Add local games.** Open **Preferences → Game folders** (or click the
    button shown while no local games exist) and select a folder: each direct
    subfolder becomes a game. If several executables look plausible, the editor
@@ -393,16 +404,18 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    covers, picks the cover size for the desktop (from **Tiny** to
    **Colossal**) and offers **Missing** (only games
    without a cover) or **Re-download all** (searches everything again and
-   removes covers no enabled source finds). The same two actions are in the
-   Big Picture settings.
+   removes covers no enabled source finds).
    **Preferences → Cover sources** enables and orders SteamGridDB and Steam,
    stores the SteamGridDB key and tests each provider. Steam
    works without a key, so it also fills the covers of local and Epic games
-   that it recognises by title. Right-click a game (or use
-   `--pick-cover <game-id>`) to pick a cover manually.
-7. **Big Picture.** Click the expand icon in the header, start with
-   `--big-picture`, or enable **Auto-start** in the console settings. Use a
-   controller or the keyboard; `Esc` / `Ctrl+B` return to the desktop.
+   that it recognises by title. Open the game editor with the pencil on the
+   tile and choose **Manage covers…**, or run `--pick-cover <game-id>` to open
+   the manager directly, for the per-game carousels, custom static cover and
+   Big Picture assets.
+7. **Big Picture.** Press the controller's center/guide button from the
+   desktop, click the expand icon in the header, start with `--big-picture`,
+   or enable **Auto-start** in the console settings. Use a controller or the
+   keyboard; `Esc` / `Ctrl+B` return to the desktop.
 
 ### Shortcuts
 
@@ -410,6 +423,8 @@ the resolved launch command and `--launch <game-id>` starts a game directly
 | --- | --- | --- |
 | `Ctrl+R` | Desktop | Rescan Steam, Epic and local folders |
 | `Ctrl+B` | Desktop | Show/hide the category sidebar |
+| `Ctrl+K` / `Ctrl+F` | Desktop | Open and focus the library search bar |
+| Center / Guide / PS | Desktop | Open Big Picture |
 | `Ctrl+F` | Big Picture | Open the global search overlay |
 | `Ctrl+B` / `Esc` | Big Picture | Leave Big Picture (`Esc` also goes back) |
 | Arrows / `Enter` | Big Picture | Move focus and confirm |

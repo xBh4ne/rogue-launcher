@@ -12,7 +12,6 @@ use gtk::prelude::*;
 use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::model::Game;
-use launcherx_core::settings::CoverType;
 
 use crate::gamepad::Direction;
 use crate::jobs::CoverTarget;
@@ -57,8 +56,6 @@ pub(crate) struct Detail {
     cover: gtk::Picture,
     cover_placeholder: gtk::Box,
     play: gtk::Button,
-    edit: gtk::Button,
-    cover_button: gtk::Button,
     folder: gtk::Button,
     actions: Vec<gtk::Button>,
     action_index: Rc<Cell<usize>>,
@@ -166,11 +163,7 @@ impl Detail {
             .valign(gtk::Align::Center)
             .margin_bottom(HERO_GAP_SECONDARY_INFO)
             .build();
-        let edit = secondary_button(i18n::tr(lang, "edit_game"), "document-edit-symbolic");
-        let cover_button = secondary_button(i18n::tr(lang, "cover"), "folder-pictures-symbolic");
         let folder = secondary_button(i18n::tr(lang, "open_game_folder"), "folder-open-symbolic");
-        secondary.append(&edit);
-        secondary.append(&cover_button);
         secondary.append(&folder);
 
         // The info row is a FlowBox: long titles or small windows wrap whole
@@ -275,7 +268,7 @@ impl Detail {
         page.append(&cover_view);
         // Only the secondary row: GIOCA is the vertical anchor above it, so
         // Up always returns to the Play pill instead of walking the row.
-        let actions = vec![edit.clone(), cover_button.clone(), folder.clone()];
+        let actions = vec![folder.clone()];
         let action_index = Rc::new(Cell::new(0));
         for (index, button) in actions.iter().enumerate() {
             let action_index = action_index.clone();
@@ -306,8 +299,6 @@ impl Detail {
             cover,
             cover_placeholder,
             play,
-            edit,
-            cover_button,
             folder,
             actions,
             action_index,
@@ -325,26 +316,6 @@ impl Detail {
                 && let Some(id) = bp.detail.current_id()
             {
                 bp.launch_game(&id);
-            }
-        });
-        let weak = Rc::downgrade(bp);
-        self.edit.connect_clicked(move |_| {
-            if let Some(bp) = weak.upgrade()
-                && let Some(id) = bp.detail.current_id()
-            {
-                crate::dialogs::open_editor(bp.ui.clone(), &id);
-            }
-        });
-        let weak = Rc::downgrade(bp);
-        self.cover_button.connect_clicked(move |_| {
-            if let Some(bp) = weak.upgrade()
-                && let Some(id) = bp.detail.current_id()
-            {
-                let kind = match bp.ui.state.borrow().settings.cover_type {
-                    CoverType::Static => launcherx_core::sgdb::GridType::Static,
-                    CoverType::Animated => launcherx_core::sgdb::GridType::Animated,
-                };
-                crate::dialogs::open_cover_picker(bp.ui.clone(), &id, kind, &bp.ui.window, None);
             }
         });
         let weak = Rc::downgrade(bp);

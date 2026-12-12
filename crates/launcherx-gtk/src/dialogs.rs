@@ -1,34 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Game editor, cover picker and preferences dialogs.
+//! Game editor and preferences dialogs.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use adw::prelude::*;
 
-use launcherx_core::covers;
 use launcherx_core::executables::{self, ExecutableCandidate, ExecutableSelection};
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import::local as local_import;
 use launcherx_core::info::{self, Attention, InfoView};
-use launcherx_core::model::{Game, LaunchMode, meta};
-use launcherx_core::paths::AppDirs;
+use launcherx_core::model::{LaunchMode, meta};
 use launcherx_core::proton::ProtonInstallation;
-use launcherx_core::providers::{self, CoverCandidate, ProviderConfig, ProviderKind};
+use launcherx_core::providers::{ProviderConfig, ProviderKind};
 use launcherx_core::settings::{self, CoverType};
-use launcherx_core::sgdb::{Grid, GridType, SgdbClient};
-use launcherx_core::util;
 use launcherx_core::winetricks;
 
-use crate::animated;
 use crate::app::{GameStatus, Ui};
 use crate::cursors;
-use crate::jobs::Job;
 
 fn persist(ui: &Rc<Ui>) {
     // Coalesced: text fields and the cover slider fire many changes per second.
@@ -121,6 +113,29 @@ fn file_chooser(ui: Rc<Ui>, title: &str, folder: bool, callback: impl Fn(PathBuf
             }
         });
     }
+}
+
+pub(crate) fn image_chooser(ui: Rc<Ui>, title: &str, callback: impl Fn(PathBuf) + 'static) {
+    let dialog = gtk::FileDialog::builder().title(title).modal(true).build();
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Images"));
+    filter.add_mime_type("image/*");
+    for suffix in ["png", "jpg", "jpeg", "webp", "gif", "avif"] {
+        filter.add_suffix(suffix);
+    }
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    dialog.set_filters(Some(&filters));
+    dialog.set_default_filter(Some(&filter));
+    let callback = Rc::new(callback);
+    let parent = ui.window.clone();
+    dialog.open(Some(&parent), gio::Cancellable::NONE, move |result| {
+        if let Ok(file) = result
+            && let Some(path) = file.path()
+        {
+            callback(path);
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1071,50 +1086,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         }
     };
     let cover_row = action_row(i18n::tr(lang, "cover_art"), &cover_detail);
-    let cover_button = path_button(i18n::tr(lang, "browse_covers"));
+    let cover_button = path_button(i18n::tr(lang, "manage_covers"));
     cover_row.add_suffix(&cover_button);
     let ui_weak = ui.clone();
     let game_id_owned = game.id.clone();
-    let cover_row_weak = cover_row.downgrade();
     let parent = dialog.clone();
     cover_button.connect_clicked(move |_| {
-        let kind = match ui_weak.state.borrow().settings.cover_type {
-            CoverType::Static => GridType::Static,
-            CoverType::Animated => GridType::Animated,
-        };
-        open_cover_picker(
-            ui_weak.clone(),
-            &game_id_owned,
-            kind,
-            &parent,
-            Some(cover_row_weak.clone()),
-        );
+        crate::asset_manager::open(ui_weak.clone(), &game_id_owned, &parent);
     });
     cover_group.add(&cover_row);
     ui.editor_cover_rows
         .borrow_mut()
         .insert(game.id.clone(), cover_row.downgrade());
-    let automatic_row = action_row(
-        i18n::tr(lang, "automatic_cover"),
-        i18n::tr(lang, "automatic_cover_desc"),
-    );
-    let automatic_button = path_button(i18n::tr(lang, "restore"));
-    automatic_row.add_suffix(&automatic_button);
-    {
-        let ui = ui.clone();
-        let id = game.id.clone();
-        automatic_button.connect_clicked(move |_| {
-            let sources_file = launcherx_core::cover_sources::sources_file(&ui.state.borrow().dirs);
-            let mut sources = launcherx_core::cover_sources::CoverSources::open(&sources_file);
-            sources.remove(&id);
-            let _ = sources.save();
-            let game = ui.state.borrow().library.game(&id).cloned();
-            if let Some(game) = game {
-                ui.start_cover_download(vec![game], true, false, false);
-            }
-        });
-    }
-    cover_group.add(&automatic_row);
     page.add(&cover_group);
 
     let actions = adw::PreferencesGroup::builder()
@@ -1423,735 +1406,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         });
     }
     tracing::debug!("editor built in {:?}", started.elapsed());
-}
-
-// ---------------------------------------------------------------------------
-// Cover picker
-// ---------------------------------------------------------------------------
-
-#[derive(Clone)]
-enum PickerPick {
-    Sgdb {
-        grid: Grid,
-        kind: GridType,
-        api_key: String,
-    },
-    Candidate(CoverCandidate),
-}
-
-#[derive(Clone)]
-struct PickerItem {
-    key: String,
-    title: String,
-    provider: String,
-    detail: String,
-    animate_url: Option<String>,
-    pick: PickerPick,
-}
-
-enum PickerMessage {
-    Item {
-        generation: u64,
-        item: Box<PickerItem>,
-    },
-    Preview {
-        generation: u64,
-        key: String,
-        path: PathBuf,
-    },
-    Animated {
-        generation: u64,
-        key: String,
-        path: PathBuf,
-    },
-    Error {
-        generation: u64,
-        provider: String,
-        message: String,
-    },
-    Done {
-        generation: u64,
-    },
-}
-
-pub fn open_cover_picker(
-    ui: Rc<Ui>,
-    game_id: &str,
-    initial_kind: GridType,
-    parent: &impl IsA<gtk::Widget>,
-    cover_row: Option<glib::WeakRef<adw::ActionRow>>,
-) {
-    let started = std::time::Instant::now();
-    let (game, dirs, lang) = {
-        let state = ui.state.borrow();
-        let Some(game) = state.library.game(game_id).cloned() else {
-            return;
-        };
-        (
-            game,
-            state.dirs.clone(),
-            i18n::resolve(state.settings.language.as_deref()),
-        )
-    };
-    let providers_enabled = ui
-        .state
-        .borrow()
-        .settings
-        .providers
-        .iter()
-        .any(|config| config.enabled && config.has_credentials());
-    if !providers_enabled {
-        ui.status_service.notify(
-            crate::status::StatusLevel::Error,
-            i18n::tr(lang, "cover_no_providers"),
-        );
-        return;
-    }
-    ui.pause_animations();
-
-    let dialog = adw::Dialog::builder()
-        .title(i18n::tr(lang, "choose_a_cover"))
-        .content_width(820)
-        .content_height(660)
-        .build();
-    let header = adw::HeaderBar::new();
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text(i18n::tr(lang, "picker_search_placeholder"))
-        .text(game.search_title())
-        .width_request(320)
-        .build();
-    header.set_title_widget(Some(&search));
-    let kind_group = adw::ToggleGroup::builder().build();
-    let static_toggle = adw::Toggle::builder()
-        .label(i18n::tr(lang, "static"))
-        .build();
-    static_toggle.set_name(Some("static"));
-    let animated_toggle = adw::Toggle::builder()
-        .label(i18n::tr(lang, "animated"))
-        .build();
-    animated_toggle.set_name(Some("animated"));
-    kind_group.add(static_toggle);
-    kind_group.add(animated_toggle);
-    kind_group.set_active_name(Some(match initial_kind {
-        GridType::Static => "static",
-        GridType::Animated => "animated",
-    }));
-    header.pack_start(&kind_group);
-
-    let status = gtk::Label::builder()
-        .xalign(0.0)
-        .margin_top(8)
-        .margin_start(16)
-        .margin_end(16)
-        .css_classes(["caption", "dim-label"])
-        .build();
-    let flow = gtk::FlowBox::builder()
-        .valign(gtk::Align::Start)
-        .homogeneous(true)
-        .min_children_per_line(2)
-        .max_children_per_line(4)
-        .column_spacing(12)
-        .row_spacing(12)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(16)
-        .margin_end(16)
-        .selection_mode(gtk::SelectionMode::None)
-        .build();
-    let scrolled = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&flow)
-        .build();
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .build();
-    content.append(&status);
-    content.append(&scrolled);
-    let toolbar = adw::ToolbarView::builder().build();
-    toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&content));
-    dialog.set_child(Some(&toolbar));
-
-    let (tx, rx) = std::sync::mpsc::channel::<PickerMessage>();
-    let rx = Rc::new(RefCell::new(rx));
-    let images: Rc<RefCell<HashMap<String, gtk::Picture>>> = Rc::new(RefCell::new(HashMap::new()));
-    let generation = Rc::new(Cell::new(0u64));
-    let result_count = Rc::new(Cell::new(0usize));
-    let dialog_weak = dialog.downgrade();
-    let game_id_owned = game_id.to_string();
-    let cover_row_click = cover_row.clone();
-    let dirs_for_cards = dirs.clone();
-
-    let trigger: Rc<dyn Fn()> = Rc::new({
-        let ui = ui.clone();
-        let game = game.clone();
-        let search = search.clone();
-        let kind_group = kind_group.clone();
-        let tx = tx.clone();
-        let generation = generation.clone();
-        let flow = flow.clone();
-        let images = images.clone();
-        let status = status.clone();
-        let result_count = result_count.clone();
-        move || {
-            let query = search.text().trim().to_string();
-            if query.is_empty() {
-                flow.remove_all();
-                images.borrow_mut().clear();
-                clear_picker_previews(&ui);
-                status.set_label(i18n::tr(ui.lang(), "picker_no_results"));
-                return;
-            }
-            let kind = if kind_group.active_name().as_deref() == Some("animated") {
-                GridType::Animated
-            } else {
-                GridType::Static
-            };
-            let next = generation.get() + 1;
-            generation.set(next);
-            result_count.set(0);
-            flow.remove_all();
-            images.borrow_mut().clear();
-            clear_picker_previews(&ui);
-            status.set_label(i18n::tr(ui.lang(), "picker_searching"));
-            let configs = ui.state.borrow().settings.providers.clone();
-            spawn_picker_search(
-                game.clone(),
-                query,
-                kind,
-                configs,
-                tx.clone(),
-                next,
-                dirs_for_cards.clone(),
-            );
-        }
-    });
-
-    let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
-    search.connect_search_changed({
-        let trigger = trigger.clone();
-        let debounce = debounce.clone();
-        move |_| {
-            if let Some(id) = debounce.borrow_mut().take() {
-                id.remove();
-            }
-            let trigger = trigger.clone();
-            let debounce_inner = debounce.clone();
-            let id =
-                glib::timeout_add_local_once(std::time::Duration::from_millis(320), move || {
-                    *debounce_inner.borrow_mut() = None;
-                    trigger();
-                });
-            *debounce.borrow_mut() = Some(id);
-        }
-    });
-    kind_group.connect_active_name_notify({
-        let trigger = trigger.clone();
-        move |_| trigger()
-    });
-    trigger();
-
-    let flow_weak = flow.downgrade();
-    let images_weak = images.clone();
-    let generation_weak = generation.clone();
-    let result_count_weak = result_count.clone();
-    let status_weak = status.downgrade();
-    let ui_for_cards = ui.clone();
-    let dialog_for_cards = dialog_weak.clone();
-    let id_for_cards = game_id_owned.clone();
-    let dirs_for_click = dirs.clone();
-    let cover_row_for_cards = cover_row_click.clone();
-    let rx_weak = rx.clone();
-    let poll = glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-        let Some(_dialog) = dialog_for_cards.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        let mut messages = Vec::new();
-        if let Ok(rx) = rx_weak.try_borrow() {
-            while let Ok(message) = rx.try_recv() {
-                messages.push(message);
-            }
-        }
-        for message in messages {
-            match message {
-                PickerMessage::Item { generation, item } if generation == generation_weak.get() => {
-                    let item = *item;
-                    if images_weak.borrow().contains_key(&item.key) {
-                        continue;
-                    }
-                    let Some(flow) = flow_weak.upgrade() else {
-                        continue;
-                    };
-                    build_picker_card(
-                        &ui_for_cards,
-                        &id_for_cards,
-                        &dirs_for_click,
-                        &dialog_for_cards,
-                        &cover_row_for_cards,
-                        &images_weak,
-                        &flow,
-                        item,
-                        lang,
-                    );
-                    let count = result_count_weak.get() + 1;
-                    result_count_weak.set(count);
-                    if let Some(status) = status_weak.upgrade() {
-                        status.set_label(&match lang {
-                            Lang::It => format!("{count} copertine trovate"),
-                            Lang::En => format!("{count} covers found"),
-                        });
-                    }
-                }
-                PickerMessage::Preview {
-                    generation,
-                    key,
-                    path,
-                } if generation == generation_weak.get() => {
-                    if let Some(picture) = images_weak.borrow().get(&key) {
-                        picture.set_file(Some(&gio::File::for_path(&path)));
-                    }
-                }
-                PickerMessage::Animated {
-                    generation,
-                    key,
-                    path,
-                } if generation == generation_weak.get() => {
-                    let id = format!("picker:{key}");
-                    if let Some(preview) = ui_for_cards.picker_previews.borrow().get(&id) {
-                        let my_generation = animated::invalidate(&preview.generation);
-                        animated::spawn_with_fps_limit(
-                            id,
-                            path,
-                            preview.generation.clone(),
-                            my_generation,
-                            ui_for_cards.tx.clone(),
-                            160,
-                            240,
-                            0,
-                            animated::next_token(),
-                            // Previews use their own cache directory: the
-                            // decoding prune keeps only the current size and
-                            // would otherwise wipe the grid's tile-sized cache.
-                            ui_for_cards.anim_cache_dir.join("picker"),
-                        );
-                    }
-                }
-                PickerMessage::Error {
-                    generation,
-                    provider,
-                    message,
-                } if generation == generation_weak.get() => {
-                    tracing::warn!("cover picker {provider}: {message}");
-                    if let Some(status) = status_weak.upgrade() {
-                        status.set_label(&format!("{provider}: {message}"));
-                    }
-                }
-                PickerMessage::Done { generation }
-                    if generation == generation_weak.get() && result_count_weak.get() == 0 =>
-                {
-                    if let Some(status) = status_weak.upgrade() {
-                        status.set_label(i18n::tr(lang, "picker_no_results"));
-                    }
-                }
-                _ => {}
-            }
-        }
-        glib::ControlFlow::Continue
-    });
-    let _ = poll;
-
-    let ui_closed = ui.clone();
-    dialog.connect_closed(move |_| {
-        clear_picker_previews(&ui_closed);
-        ui_closed.resume_animations();
-    });
-    cursors::apply_on_map(&dialog);
-    dialog.present(Some(parent));
-    tracing::debug!("cover picker built in {:?}", started.elapsed());
-}
-
-fn clear_picker_previews(ui: &Rc<Ui>) {
-    let mut previews = ui.picker_previews.borrow_mut();
-    for (_, preview) in previews.drain() {
-        preview.generation.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-fn spawn_picker_search(
-    game: Game,
-    query: String,
-    kind: GridType,
-    configs: Vec<ProviderConfig>,
-    tx: std::sync::mpsc::Sender<PickerMessage>,
-    generation: u64,
-    dirs: AppDirs,
-) {
-    let tasks: Vec<ProviderConfig> = configs
-        .into_iter()
-        .filter(|config| config.enabled && config.has_credentials())
-        // Static providers cannot return animated art. In the Animate tab they
-        // would only add static covers, so keep the list strict.
-        .filter(|config| kind != GridType::Animated || config.kind == ProviderKind::SteamGridDb)
-        .collect();
-    if tasks.is_empty() {
-        let _ = tx.send(PickerMessage::Done { generation });
-        return;
-    }
-    let pending = Arc::new(std::sync::atomic::AtomicUsize::new(tasks.len()));
-    let mut search_game = game;
-    search_game.name = query.clone();
-    for config in tasks {
-        let tx = tx.clone();
-        let pending = pending.clone();
-        let search_game = search_game.clone();
-        let dirs = dirs.clone();
-        let query = query.clone();
-        std::thread::spawn(move || {
-            match config.kind {
-                ProviderKind::SteamGridDb => {
-                    let client = SgdbClient::new(config.api_key.trim());
-                    let found = client
-                        .search(&query)
-                        .map_err(|error| error.to_string())
-                        .and_then(|matches| {
-                            let best = matches
-                                .iter()
-                                .filter_map(|item| {
-                                    let score = launcherx_core::cover_search::match_score(
-                                        &query, &item.name,
-                                    );
-                                    (score >= launcherx_core::cover_search::MATCH_THRESHOLD)
-                                        .then_some((score, item))
-                                })
-                                .max_by(|a, b| {
-                                    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
-                                })
-                                .map(|(_, item)| item)
-                                .ok_or_else(|| "no matching game".to_string())?;
-                            client
-                                .grids(best.id, kind)
-                                .map(|grids| (best.name.clone(), grids))
-                                .map_err(|error| error.to_string())
-                        });
-                    match found {
-                        Ok((title, grids)) => {
-                            let mut previews = Vec::new();
-                            let mut animations = Vec::new();
-                            let animated_tab = kind == GridType::Animated;
-                            for (index, grid) in grids.into_iter().take(30).enumerate() {
-                                let url_lower = grid.url.to_ascii_lowercase();
-                                let decodable_animation = url_lower.ends_with(".webp")
-                                    || url_lower.ends_with(".gif")
-                                    || url_lower.ends_with(".png");
-                                let animate_url = if animated_tab
-                                    && index < 6
-                                    && !grid.url.is_empty()
-                                    && decodable_animation
-                                {
-                                    Some(grid.url.clone())
-                                } else {
-                                    None
-                                };
-                                // Never show static artwork in the Animate tab.
-                                if animated_tab && animate_url.is_none() {
-                                    continue;
-                                }
-                                let preview_url = if !animated_tab
-                                    && !grid.thumb.is_empty()
-                                    && !grid.thumb.to_ascii_lowercase().ends_with(".webm")
-                                {
-                                    grid.thumb.clone()
-                                } else {
-                                    String::new()
-                                };
-                                let key = if grid.url.is_empty() {
-                                    preview_url.clone()
-                                } else {
-                                    grid.url.clone()
-                                };
-                                let detail = format!(
-                                    "{}×{}{}",
-                                    grid.width,
-                                    grid.height,
-                                    if grid.mime.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" · {}", grid.mime)
-                                    }
-                                );
-                                let item = PickerItem {
-                                    key: key.clone(),
-                                    title: title.clone(),
-                                    provider: ProviderKind::SteamGridDb.label().to_string(),
-                                    detail,
-                                    animate_url: animate_url.clone(),
-                                    pick: PickerPick::Sgdb {
-                                        grid,
-                                        kind,
-                                        api_key: config.api_key.clone(),
-                                    },
-                                };
-                                let _ = tx.send(PickerMessage::Item {
-                                    generation,
-                                    item: Box::new(item),
-                                });
-                                if !preview_url.is_empty() {
-                                    previews.push((key.clone(), preview_url));
-                                }
-                                if let Some(url) = animate_url {
-                                    animations.push((key, url));
-                                }
-                            }
-                            // Four static previews at a time keep the grid
-                            // responsive without opening dozens of connections.
-                            for chunk in previews.chunks(4) {
-                                std::thread::scope(|scope| {
-                                    for (key, url) in chunk {
-                                        let tx = tx.clone();
-                                        let key = key.clone();
-                                        let url = url.clone();
-                                        let dirs = dirs.clone();
-                                        scope.spawn(move || {
-                                            match covers::cache_thumbnail(&dirs, &url) {
-                                                Ok(path) => {
-                                                    let _ = tx.send(PickerMessage::Preview {
-                                                        generation,
-                                                        key,
-                                                        path,
-                                                    });
-                                                }
-                                                Err(error) => {
-                                                    tracing::warn!(
-                                                        "cover preview {url} failed: {error}"
-                                                    );
-                                                }
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                            // Animated previews are larger; load only the first
-                            // few and replace the static poster when ready.
-                            for (key, url) in animations {
-                                match covers::cache_thumbnail(&dirs, &url) {
-                                    Ok(path) => {
-                                        let _ = tx.send(PickerMessage::Animated {
-                                            generation,
-                                            key,
-                                            path,
-                                        });
-                                    }
-                                    Err(error) => {
-                                        tracing::warn!(
-                                            "animated cover preview {url} failed: {error}"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        Err(message) => {
-                            let _ = tx.send(PickerMessage::Error {
-                                generation,
-                                provider: ProviderKind::SteamGridDb.label().to_string(),
-                                message,
-                            });
-                        }
-                    }
-                }
-                kind => match providers::fetch(kind, &search_game, &config) {
-                    Ok(candidate) => {
-                        let key = candidate.url.clone();
-                        let detail = if candidate.width > 0 && candidate.height > 0 {
-                            format!("{}×{}", candidate.width, candidate.height)
-                        } else {
-                            String::new()
-                        };
-                        let item = PickerItem {
-                            key: key.clone(),
-                            title: candidate.title.clone(),
-                            provider: kind.label().to_string(),
-                            detail,
-                            animate_url: None,
-                            pick: PickerPick::Candidate(candidate),
-                        };
-                        let _ = tx.send(PickerMessage::Item {
-                            generation,
-                            item: Box::new(item),
-                        });
-                        match covers::cache_thumbnail(&dirs, &key) {
-                            Ok(path) => {
-                                let _ = tx.send(PickerMessage::Preview {
-                                    generation,
-                                    key,
-                                    path,
-                                });
-                            }
-                            Err(error) => {
-                                tracing::warn!("cover preview {key} failed: {error}");
-                            }
-                        }
-                    }
-                    Err(error) if error.is_missing() => {}
-                    Err(error) => {
-                        let _ = tx.send(PickerMessage::Error {
-                            generation,
-                            provider: kind.label().to_string(),
-                            message: error.to_string(),
-                        });
-                    }
-                },
-            }
-            if pending.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
-                let _ = tx.send(PickerMessage::Done { generation });
-            }
-        });
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_picker_card(
-    ui: &Rc<Ui>,
-    game_id: &str,
-    dirs: &AppDirs,
-    dialog: &glib::WeakRef<adw::Dialog>,
-    cover_row: &Option<glib::WeakRef<adw::ActionRow>>,
-    images: &Rc<RefCell<HashMap<String, gtk::Picture>>>,
-    flow: &gtk::FlowBox,
-    item: PickerItem,
-    lang: Lang,
-) {
-    let overlay = gtk::Overlay::builder()
-        .width_request(170)
-        .height_request(240)
-        .build();
-    let placeholder = gtk::Image::from_icon_name("image-x-generic-symbolic");
-    placeholder.set_pixel_size(44);
-    placeholder.add_css_class("dim-label");
-    let picture = gtk::Picture::builder()
-        .content_fit(gtk::ContentFit::Contain)
-        .width_request(160)
-        .height_request(240)
-        .valign(gtk::Align::Start)
-        .css_classes(["picker-preview"])
-        .build();
-    overlay.set_child(Some(&placeholder));
-    overlay.add_overlay(&picture);
-    if item.animate_url.is_some() {
-        ui.picker_previews.borrow_mut().insert(
-            format!("picker:{}", item.key),
-            crate::app::PickerPreview {
-                picture: picture.clone(),
-                generation: Arc::new(AtomicU64::new(0)),
-            },
-        );
-    }
-    images.borrow_mut().insert(item.key.clone(), picture);
-
-    let button = gtk::Button::builder()
-        .css_classes(["card", "picker-card"])
-        .tooltip_text(&item.provider)
-        .valign(gtk::Align::Start)
-        .build();
-    button.set_child(Some(&overlay));
-    let title = gtk::Label::builder()
-        .label(&item.title)
-        .wrap(true)
-        .lines(2)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .xalign(0.0)
-        .css_classes(["caption"])
-        .build();
-    let meta = gtk::Label::builder()
-        .label(if item.detail.is_empty() {
-            item.provider.clone()
-        } else {
-            format!("{} · {}", item.provider, item.detail)
-        })
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
-        .build();
-    let card = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .width_request(180)
-        .valign(gtk::Align::Start)
-        .build();
-    card.append(&button);
-    card.append(&title);
-    card.append(&meta);
-
-    let ui = ui.clone();
-    let id = game_id.to_string();
-    let dirs = dirs.clone();
-    let dialog = dialog.clone();
-    let cover_row = cover_row.clone();
-    let pick = item.pick.clone();
-    button.connect_clicked(move |_| {
-        let selected_kind = match &pick {
-            PickerPick::Sgdb { kind, .. } => *kind,
-            PickerPick::Candidate(_) => GridType::Static,
-        };
-        {
-            let mut state = ui.state.borrow_mut();
-            state.settings.cover_type = match selected_kind {
-                GridType::Animated => CoverType::Animated,
-                GridType::Static => CoverType::Static,
-            };
-            let _ = settings::save_settings(&state.dirs.settings_file(), &state.settings);
-        }
-        let tx = ui.tx.clone();
-        let id = id.clone();
-        let dirs = dirs.clone();
-        let dialog = dialog.upgrade();
-        let cover_row = cover_row.clone();
-        let Some(game) = game_for_download(&ui, &id) else {
-            return;
-        };
-        let pick = pick.clone();
-        std::thread::spawn(move || {
-            let (result, provider) = match pick {
-                PickerPick::Sgdb {
-                    grid,
-                    kind,
-                    api_key,
-                } => (
-                    covers::download_grid(&SgdbClient::new(api_key), &game, &grid, kind, &dirs)
-                        .map_err(|error| error.to_string()),
-                    ProviderKind::SteamGridDb,
-                ),
-                PickerPick::Candidate(candidate) => {
-                    let provider = candidate.provider;
-                    (
-                        providers::download_candidate(&candidate, &game, &dirs)
-                            .map_err(|error| error.to_string()),
-                        provider,
-                    )
-                }
-            };
-            if let Ok(path) = &result {
-                launcherx_core::cover_sources::record_manual_from(&dirs, &id, provider, path);
-            }
-            let _ = tx.send(Job::Cover {
-                game_id: id,
-                path: result.as_ref().ok().cloned(),
-                error: result.err(),
-            });
-        });
-        if let Some(dialog) = dialog {
-            dialog.close();
-        }
-        if let Some(row) = cover_row.and_then(|row| row.upgrade()) {
-            row.set_subtitle(i18n::tr(lang, "downloading_cover"));
-        }
-    });
-    cursors::apply_tree(&card);
-    flow.append(&card);
-}
-
-fn game_for_download(ui: &Rc<Ui>, game_id: &str) -> Option<Game> {
-    ui.state.borrow().library.game(game_id).cloned()
 }
 
 // ---------------------------------------------------------------------------
@@ -2496,6 +1750,7 @@ pub fn open_settings(ui: Rc<Ui>) {
         .build();
     let animated_switch = adw::SwitchRow::builder()
         .title(i18n::tr(lang, "animated_covers"))
+        .subtitle(i18n::tr(lang, "animated_covers_sub"))
         .active(settings.cover_type == CoverType::Animated)
         .build();
     {
@@ -2508,10 +1763,7 @@ pub fn open_settings(ui: Rc<Ui>) {
             };
             {
                 let mut state = ui.state.borrow_mut();
-                let dirs = state.dirs.clone();
                 state.settings.cover_type = kind;
-                sync_covers(&dirs, &mut state.library, kind);
-                let _ = state.library.save();
             }
             persist(&ui);
             ui.reload_all_covers();
@@ -3127,35 +2379,6 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
         group.add(&expander);
     }
     cursors::apply_tree(group);
-}
-
-fn sync_covers(dirs: &AppDirs, library: &mut launcherx_core::library::Library, kind: CoverType) {
-    let wanted = match kind {
-        CoverType::Static => "static",
-        CoverType::Animated => "animated",
-    };
-    // Scan the covers directory once instead of once per game.
-    let mut by_slug: HashMap<String, PathBuf> = HashMap::new();
-    if let Ok(entries) = std::fs::read_dir(dirs.covers_dir()) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let Some((stem, _extension)) = name.rsplit_once('.') else {
-                continue;
-            };
-            let Some(slug) = stem.strip_suffix(&format!("-{wanted}")) else {
-                continue;
-            };
-            by_slug.insert(slug.to_string(), entry.path());
-        }
-    }
-    for game in library.games_mut() {
-        if let Some(path) = by_slug.get(&util::slugify(&game.id)) {
-            game.cover = Some(path.clone());
-        }
-    }
 }
 
 #[cfg(test)]

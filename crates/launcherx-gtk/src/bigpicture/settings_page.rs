@@ -62,8 +62,6 @@ enum RowKey {
     OpenPreferences,
     Dynamic,
     Dim,
-    RefreshMissing,
-    RefreshAll,
     Reduce,
     ControllerStatus,
 }
@@ -386,18 +384,6 @@ impl SettingsPage {
                         i18n::tr(lang, "bp_background_dim_sub"),
                         0.2,
                         0.95,
-                    ),
-                    action_row(
-                        RowKey::RefreshMissing,
-                        i18n::tr(lang, "bp_refresh_missing"),
-                        i18n::tr(lang, "bp_refresh_missing_sub"),
-                        "view-refresh-symbolic",
-                    ),
-                    action_row(
-                        RowKey::RefreshAll,
-                        i18n::tr(lang, "bp_refresh_all"),
-                        i18n::tr(lang, "bp_refresh_all_sub"),
-                        "software-update-available-symbolic",
                     ),
                     switch_row(
                         RowKey::Reduce,
@@ -742,40 +728,8 @@ impl SettingsPage {
                 }
             }
             RowKey::OpenPreferences => self.confirm_open_preferences(),
-            RowKey::RefreshMissing => {
-                if let Some(bp) = self.bp() {
-                    bp.ui.refresh_missing_covers();
-                }
-            }
-            RowKey::RefreshAll => self.confirm_refresh_all(),
             _ => {}
         }
-    }
-
-    fn confirm_refresh_all(&self) {
-        let Some(bp) = self.bp() else {
-            return;
-        };
-        let lang = bp.lang();
-        let dialog = adw::AlertDialog::builder()
-            .heading(i18n::tr(lang, "cover_refresh_all_q"))
-            .body(i18n::tr(lang, "cover_refresh_all_body"))
-            .default_response("cancel")
-            .close_response("cancel")
-            .build();
-        dialog.add_response("cancel", i18n::tr(lang, "cancel"));
-        dialog.add_response("refresh", i18n::tr(lang, "cover_refresh_all"));
-        dialog.set_response_appearance("refresh", adw::ResponseAppearance::Destructive);
-        let weak = self.weak_bp.clone();
-        dialog.connect_response(None, move |_, response| {
-            if response == "refresh"
-                && let Some(bp) = weak.borrow().as_ref().and_then(Weak::upgrade)
-            {
-                bp.ui.refresh_covers();
-            }
-        });
-        crate::cursors::apply_on_map(&dialog);
-        dialog.present(Some(&bp.ui.window));
     }
 
     fn confirm_open_preferences(&self) {

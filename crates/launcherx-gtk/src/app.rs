@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 
 use launcherx_core::APP_NAME;
+use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::covers;
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::import;
@@ -37,6 +38,7 @@ use crate::cover_index::{CoverIndex, cover_path_for};
 use crate::cursors;
 use crate::dialogs;
 use crate::game_session;
+use crate::gamepad;
 use crate::jobs::{self, CoverProgress, CoverSummary, CoverTarget, Job};
 use crate::thumbs;
 use crate::widgets::{cover_dims, icon_name, make_tile};
@@ -93,12 +95,52 @@ impl Filter {
     }
 }
 
+/// Number of visible games behind each sidebar category.
+#[derive(Debug, Clone, Copy, Default)]
+struct CategoryCounts {
+    all: usize,
+    steam: usize,
+    epic: usize,
+    local: usize,
+    fixed: usize,
+}
+
+impl CategoryCounts {
+    fn new(library: &Library) -> Self {
+        let mut counts = Self::default();
+        for game in library.games().iter().filter(|game| !game.hidden) {
+            counts.all += 1;
+            match game.source {
+                Source::Steam => counts.steam += 1,
+                Source::Epic => counts.epic += 1,
+                Source::Local => counts.local += 1,
+            }
+            if game.online_fix {
+                counts.fixed += 1;
+            }
+        }
+        counts
+    }
+
+    fn for_filter(self, filter: Filter) -> usize {
+        match filter {
+            Filter::All => self.all,
+            Filter::Steam => self.steam,
+            Filter::Epic => self.epic,
+            Filter::Local => self.local,
+            Filter::Fixed => self.fixed,
+        }
+    }
+}
+
 struct TrackedGame {
     status: GameStatus,
 }
 
 pub(crate) struct TileHandle {
-    pub(crate) child: gtk::Button,
+    pub(crate) child: gtk::Widget,
+    /// Small pencil shown on hover; opens the game editor.
+    pub(crate) edit: gtk::Button,
     pub(crate) picture: gtk::Picture,
     pub(crate) name: gtk::Label,
     pub(crate) status_overlay: gtk::Overlay,
@@ -113,10 +155,20 @@ pub(crate) struct TileHandle {
     pub(crate) animating: Cell<bool>,
 }
 
-/// A live animated preview inside the cover picker.
-pub struct PickerPreview {
-    pub picture: gtk::Picture,
-    pub generation: Arc<AtomicU64>,
+/// A live animated preview inside the cover manager. Frames arrive through the
+/// shared job channel and are painted on the same picture until the manager
+/// closes or rebuilds the carousel.
+pub(crate) struct PreviewAnimation {
+    picture: gtk::Picture,
+    generation: Arc<AtomicU64>,
+}
+
+struct PreviewTask {
+    key: String,
+    picture: gtk::Picture,
+    source: PathBuf,
+    width: i32,
+    height: i32,
 }
 
 /// Sort key and visibility of one game, computed once per rebuild.
@@ -207,16 +259,19 @@ pub struct Ui {
     /// from the empty state instead of the toolbar.
     pub empty_add: gtk::Button,
     pub search: gtk::SearchEntry,
-    pub sidebar_toggle: gtk::ToggleButton,
+    pub search_button: gtk::ToggleButton,
+    pub search_revealer: gtk::Revealer,
+    pub sidebar_toggle: gtk::Button,
+    /// Reopens the sidebar from the header while it is collapsed.
+    pub sidebar_open: gtk::Button,
     pub sidebar_revealer: gtk::Revealer,
     pub filter_label: gtk::Label,
     pub category_list: gtk::ListBox,
+    /// Suffix count labels of the sidebar rows, keyed by filter name.
+    category_count_labels: RefCell<HashMap<&'static str, gtk::Label>>,
     pub scan_button: gtk::Button,
     pub big_picture_button: gtk::Button,
     pub preferences_button: gtk::Button,
-    pub about_button: gtk::Button,
-    pub quit_button: gtk::Button,
-    pub menu_popover: gtk::Popover,
     pub(crate) status_service: crate::status::StatusService,
     status_model: Rc<RefCell<crate::status::StatusModel>>,
     status_pill: gtk::Box,
@@ -244,7 +299,6 @@ pub struct Ui {
     exe_prompt_open: Cell<bool>,
     pub editor_cover_rows:
         RefCell<std::collections::HashMap<String, glib::WeakRef<adw::ActionRow>>>,
-    pub picker_previews: RefCell<std::collections::HashMap<String, PickerPreview>>,
     pub tx: jobs::Sender,
     pub(crate) tiles: RefCell<HashMap<String, TileHandle>>,
     /// Current cover size in the desktop grid, derived from the column count.
@@ -266,9 +320,21 @@ pub struct Ui {
     /// stops scrolling right after a cover leaves the prefetch area.
     retune_pending: Rc<RefCell<Option<glib::SourceId>>>,
     pub(crate) anim_cache_dir: PathBuf,
+    /// Animated previews owned by the cover manager. They are separate from
+    /// the grid scheduler because the manager dialog is modal and pauses the
+    /// grid, but its own previews must keep playing.
+    preview_animations: RefCell<HashMap<String, PreviewAnimation>>,
+    preview_queue: RefCell<VecDeque<PreviewTask>>,
+    preview_starting: Cell<usize>,
+    preview_tokens: RefCell<HashMap<u64, String>>,
     thumbs: thumbs::ThumbPool,
     /// The Big Picture page is built on first use and then kept for re-entry.
     big_picture: RefCell<Option<Rc<BigPicture>>>,
+    /// Controller reader used by the desktop to open Big Picture from the
+    /// center/guide button. It is created lazily so a `--big-picture` startup
+    /// does not open a second reader on the same device.
+    desktop_gamepads: RefCell<Option<gamepad::Gamepads>>,
+    desktop_gamepad_watch: RefCell<Option<crate::wakeup::Watch>>,
     /// Bumped whenever the desktop rebuilds its view. Big Picture uses it to
     /// refresh lazily without sharing widget code.
     pub(crate) content_generation: Cell<u64>,
@@ -342,123 +408,139 @@ pub fn activate(
 
     let search = gtk::SearchEntry::builder()
         .placeholder_text(i18n::tr(lang, "search_games"))
-        .width_request(240)
+        .width_request(220)
+        .valign(gtk::Align::Center)
+        .margin_start(6)
         .build();
-    let search_button = gtk::MenuButton::builder()
+    let search_button = gtk::ToggleButton::builder()
         .icon_name("system-search-symbolic")
-        .tooltip_text(i18n::tr(lang, "search_games"))
+        .valign(gtk::Align::Center)
         .build();
-    let search_popover = gtk::Popover::new();
-    let search_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(8)
-        .margin_end(8)
+    search_button.update_property(&[gtk::accessible::Property::Label(i18n::tr(
+        lang,
+        "search_games",
+    ))]);
+    let search_revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideRight)
+        .transition_duration(180)
+        .reveal_child(false)
+        .valign(gtk::Align::Center)
+        .child(&search)
         .build();
-    search_box.append(&search);
-    search_popover.set_child(Some(&search_box));
-    search_button.set_popover(Some(&search_popover));
-    cursors::apply_tree(&search_popover);
+    search_revealer.set_overflow(gtk::Overflow::Hidden);
 
-    let sidebar_toggle = gtk::ToggleButton::builder()
+    let sidebar_toggle = gtk::Button::builder()
         .icon_name("sidebar-show-symbolic")
         .tooltip_text(format!("{} (Ctrl+B)", i18n::tr(lang, "toggle_categories")))
-        .active(state.settings.sidebar_visible)
+        .css_classes(["flat"])
         .build();
-    header.pack_start(&sidebar_toggle);
+    // The toggle lives in the sidebar header. When the sidebar is collapsed it
+    // is hidden, so the header keeps a mirror button that reopens it.
+    let sidebar_open = gtk::Button::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text(format!("{} (Ctrl+B)", i18n::tr(lang, "show_categories")))
+        .visible(!state.settings.sidebar_visible)
+        .build();
+    header.pack_start(&sidebar_open);
 
-    // Only the reload action stays in the toolbar; adding folders and
-    // refreshing covers live in Preferences.
+    // Adding folders and refreshing covers live in Preferences. The reload
+    // action stays in the grid header, outside the sidebar, so collapsing the
+    // sidebar never hides it.
     let scan_button = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
         .tooltip_text(format!("{} (Ctrl+R)", i18n::tr(lang, "rescan")))
         .build();
     header.pack_start(&scan_button);
 
-    // Right side, from the window controls leftwards: menu (Preferences),
-    // Big Picture, search.
-    let menu_button = gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
-        .tooltip_text(i18n::tr(lang, "main_menu"))
+    // Right side, from the window controls leftwards: settings, Big Picture,
+    // search field, search button. The field expands to the right of the
+    // button when it is toggled, instead of floating in a popover.
+    let preferences_button = gtk::Button::builder()
+        .icon_name("emblem-system-symbolic")
         .build();
-    header.pack_end(&menu_button);
+    preferences_button.update_property(&[gtk::accessible::Property::Label(i18n::tr(
+        lang,
+        "preferences",
+    ))]);
+    header.pack_end(&preferences_button);
     let big_picture_button = gtk::Button::builder()
         .icon_name("view-fullscreen-symbolic")
         .tooltip_text(i18n::tr(lang, "enter_big_picture"))
         .build();
     header.pack_end(&big_picture_button);
+    header.pack_end(&search_revealer);
     header.pack_end(&search_button);
-
-    let popover = gtk::Popover::new();
-    let menu_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
-    let preferences_button = gtk::Button::builder()
-        .label(i18n::tr(lang, "preferences"))
-        .css_classes(["flat"])
-        .build();
-    let about_button = gtk::Button::builder()
-        .label(i18n::tr(lang, "about"))
-        .css_classes(["flat"])
-        .build();
-    let quit_button = gtk::Button::builder()
-        .label(i18n::tr(lang, "quit"))
-        .css_classes(["flat"])
-        .build();
-    menu_box.append(&preferences_button);
-    menu_box.append(&about_button);
-    menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    menu_box.append(&quit_button);
-    popover.set_child(Some(&menu_box));
-    menu_button.set_popover(Some(&popover));
-    cursors::apply_tree(&popover);
 
     let category_list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
+        .vexpand(true)
+        .margin_top(6)
         .css_classes(["navigation-sidebar"])
         .build();
-    fill_category_list(&category_list, lang, &state.settings);
+    let category_count_labels = RefCell::new(HashMap::new());
+    let category_counts = CategoryCounts::new(&state.library);
+    fill_category_list(
+        &category_list,
+        lang,
+        &state.settings,
+        &category_counts,
+        &category_count_labels,
+    );
     if let Some(row) = category_list.row_at_index(0) {
         category_list.select_row(Some(&row));
     }
+    let sidebar_header = adw::HeaderBar::builder()
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
+    let sidebar_name = gtk::Label::builder()
+        .label(APP_NAME)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["title"])
+        .build();
+    sidebar_header.set_title_widget(Some(&sidebar_name));
+    sidebar_header.pack_start(&sidebar_toggle);
     let sidebar_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .width_request(settings::SIDEBAR_WIDTH)
+        .hexpand(false)
         .vexpand(true)
+        .css_classes(["desktop-sidebar"])
         .build();
-    let sidebar_title = gtk::Label::builder()
-        .label(i18n::tr(lang, "categories"))
+    sidebar_box.append(&sidebar_header);
+    sidebar_box.append(&category_list);
+    let version_button = gtk::Button::builder()
+        .label(format!("v{}", launcherx_core::display_version()))
         .halign(gtk::Align::Start)
         .margin_start(12)
-        .margin_top(12)
-        .margin_bottom(6)
-        .css_classes(["dim-label", "caption"])
+        .margin_bottom(10)
+        .css_classes(["flat", "dim-label", "caption"])
+        .tooltip_text(i18n::tr(lang, "about"))
         .build();
-    sidebar_box.append(&sidebar_title);
-    sidebar_box.append(&category_list);
+    let version_window = window.clone();
+    version_button.connect_clicked(move |_| show_about(&version_window));
+    sidebar_box.append(&version_button);
     let sidebar_revealer = gtk::Revealer::builder()
         .transition_type(gtk::RevealerTransitionType::SlideRight)
         .transition_duration(180)
         .reveal_child(state.settings.sidebar_visible)
         .child(&sidebar_box)
         .build();
+    sidebar_revealer.set_overflow(gtk::Overflow::Hidden);
+    sidebar_revealer.set_hexpand(false);
     // A real layout manager instead of a FlowBox: fixed gap, cards that
     // stretch, and no timer to follow the window size.
     let grid = card_grid::CardGrid::new();
     grid.set_valign(gtk::Align::Start);
     grid.set_hexpand(true);
     grid.set_overflow(gtk::Overflow::Visible);
-    grid.set_margin_top(16);
+    grid.set_margin_top(12);
     grid.set_margin_bottom(24);
-    grid.set_margin_start(16);
-    grid.set_margin_end(16);
+    grid.set_margin_start(32);
+    grid.set_margin_end(32);
     grid.add_css_class("card-grid");
     apply_cover_size_class(&grid, state.settings.cover_size);
     grid.set_min_width(state.settings.cover_size.width());
@@ -532,23 +614,32 @@ pub fn activate(
     main_box.append(&stack);
     stack.set_vexpand(true);
 
+    let toolbar = adw::ToolbarView::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&main_box));
+
+    // The sidebar is a full-height column beside the toolbar, so its surface
+    // also covers the titlebar row. It is not inside the header: collapsing it
+    // removes the whole column and the main header expands to the left.
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .hexpand(true)
         .vexpand(true)
         .build();
     content.append(&sidebar_revealer);
-    content.append(&main_box);
-
-    let toolbar = adw::ToolbarView::builder().build();
-    toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&content));
+    content.append(&toolbar);
 
     let desktop_overlay = gtk::Overlay::new();
-    desktop_overlay.set_child(Some(&toolbar));
+    desktop_overlay.set_child(Some(&content));
     desktop_overlay.add_overlay(&status_row);
     desktop_overlay.set_measure_overlay(&status_row, false);
-    // Same simple fade as every Big Picture screen change.
+    // The Big Picture page is hosted in a transparent overlay with an empty
+    // measured child, so the stack can stay homogeneous: the full-window
+    // backdrop requests never become the desktop's minimum size, but the
+    // console page still receives the full allocation when it is visible.
     let app_stack = gtk::Stack::builder()
         .hexpand(true)
         .vexpand(true)
@@ -564,6 +655,7 @@ pub fn activate(
     let anim_cache_dir = dirs.animation_cache_dir();
     let artwork_fetcher =
         ArtworkFetcher::start(dirs.artwork_index_file(), dirs.artwork_dir(), tx.clone());
+    let start_in_bp = open_big_picture || state.settings.big_picture_auto_start;
     let ui = Rc::new(Ui {
         state: RefCell::new(state),
         window,
@@ -573,16 +665,17 @@ pub fn activate(
         status,
         empty_add,
         search,
+        search_button,
+        search_revealer,
         sidebar_toggle,
+        sidebar_open,
         sidebar_revealer,
         filter_label,
         category_list,
+        category_count_labels,
         scan_button,
         big_picture_button,
         preferences_button,
-        about_button,
-        quit_button,
-        menu_popover: popover,
         status_service,
         status_model: Rc::new(RefCell::new(crate::status::StatusModel::default())),
         status_pill,
@@ -602,7 +695,6 @@ pub fn activate(
         exe_prompt_queue: RefCell::new(Vec::new()),
         exe_prompt_open: Cell::new(false),
         editor_cover_rows: RefCell::new(std::collections::HashMap::new()),
-        picker_previews: RefCell::new(std::collections::HashMap::new()),
         tx,
         tiles: RefCell::new(HashMap::new()),
         rx: RefCell::new(Some(rx)),
@@ -615,8 +707,14 @@ pub fn activate(
         animations_paused: Cell::new(0),
         retune_pending: Rc::new(RefCell::new(None)),
         anim_cache_dir,
+        preview_animations: RefCell::new(HashMap::new()),
+        preview_queue: RefCell::new(VecDeque::new()),
+        preview_starting: Cell::new(0),
+        preview_tokens: RefCell::new(HashMap::new()),
         thumbs,
         big_picture: RefCell::new(None),
+        desktop_gamepads: RefCell::new(None),
+        desktop_gamepad_watch: RefCell::new(None),
         content_generation: Cell::new(0),
         defer_desktop: Cell::new(false),
         app_stack,
@@ -627,11 +725,13 @@ pub fn activate(
 
     cursors::apply_on_map(&ui.window);
     ui.connect_signals();
+    if !start_in_bp {
+        ui.start_desktop_gamepad_watch();
+    }
     ui.setup_monitors();
     // When the app starts directly in Big Picture, the desktop tiles are not
     // built until the user leaves it. This keeps startup and memory focused on
     // the visible interface; the desktop is rebuilt on exit.
-    let start_in_bp = open_big_picture || ui.state.borrow().settings.big_picture_auto_start;
     if !ui.state.borrow().settings.hide_setup_guide && !start_in_bp {
         // Wait for the window to paint, then explain what the system needs.
         // A console-first start must not get a desktop modal on top of it.
@@ -679,25 +779,25 @@ pub fn activate(
         }
         let (paths, width, height) = {
             let state = ui_warm.state.borrow();
-            if state.settings.cover_type != CoverType::Animated {
-                (Vec::new(), 0, 0)
-            } else {
-                let index = ui_warm.cover_index.borrow();
-                let mut paths = Vec::new();
-                for game in state.library.games() {
-                    if let Some(path) = cover_path_for(&index, game, true)
-                        && animated::is_animated_path(&path)
-                    {
-                        paths.push(path);
-                    }
+            let global = state.settings.cover_type;
+            let index = ui_warm.cover_index.borrow();
+            let mut paths = Vec::new();
+            for game in state.library.games() {
+                if game.desktop_cover_type(global) != CoverType::Animated {
+                    continue;
                 }
-                // One canonical frame size for both views: the grid size.
-                // List rows scale these frames down, so switching views never
-                // needs a second decode of the same loop.
-                let (width, height) = cover_dims(state.settings.cover_size);
-                let scale = ui_warm.thumb_scale();
-                (paths, width * scale, height * scale)
+                if let Some(path) = cover_path_for(&index, game, true)
+                    && animated::is_animated_path(&path)
+                {
+                    paths.push(path);
+                }
             }
+            // One canonical frame size for both views: the grid size. List
+            // rows scale these frames down, so switching views never needs a
+            // second decode of the same loop.
+            let (width, height) = cover_dims(state.settings.cover_size);
+            let scale = ui_warm.thumb_scale();
+            (paths, width * scale, height * scale)
         };
         if !paths.is_empty() {
             let cache = ui_warm.anim_cache_dir.clone();
@@ -733,11 +833,7 @@ pub fn activate(
     if let Some(game_id) = open_picker {
         let ui_picker = ui.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
-            let kind = match ui_picker.state.borrow().settings.cover_type {
-                CoverType::Static => launcherx_core::sgdb::GridType::Static,
-                CoverType::Animated => launcherx_core::sgdb::GridType::Animated,
-            };
-            dialogs::open_cover_picker(ui_picker.clone(), &game_id, kind, &ui_picker.window, None);
+            crate::asset_manager::open(ui_picker.clone(), &game_id, &ui_picker.window);
         });
     }
 
@@ -927,10 +1023,88 @@ impl Ui {
         bigpicture::enter(self);
     }
 
+    /// Desktop controller shortcut: the center/guide button opens Big Picture.
+    ///
+    /// Big Picture's own gamepad reader is separate, so this one only drains
+    /// events while the console page is visible and otherwise watches for the
+    /// guide press. Both readers can open the same joystick device.
+    /// Starts the desktop controller shortcut. It is created lazily so a
+    /// `--big-picture` start does not open a second reader before the console
+    /// page needs it.
+    pub(crate) fn start_desktop_gamepad_watch(self: &Rc<Self>) {
+        if self.desktop_gamepad_watch.borrow().is_some() {
+            return;
+        }
+        if self.desktop_gamepads.borrow().is_none() {
+            *self.desktop_gamepads.borrow_mut() = Some(gamepad::Gamepads::start());
+        }
+        let ui = self.clone();
+        let watch = {
+            let pads = self.desktop_gamepads.borrow();
+            pads.as_ref().and_then(|pads| {
+                pads.watch(move || {
+                    ui.desktop_gamepad_tick();
+                    true
+                })
+            })
+        };
+        *self.desktop_gamepad_watch.borrow_mut() = watch;
+    }
+
+    fn desktop_gamepad_tick(self: &Rc<Self>) {
+        let guide = {
+            let pads = self.desktop_gamepads.borrow();
+            let Some(pads) = pads.as_ref() else {
+                return;
+            };
+            pads.clear_wakeup();
+            let events = pads.poll();
+            if self.big_picture().is_some_and(|bp| bp.is_active()) {
+                return;
+            }
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    gamepad::Event::Button {
+                        button: gamepad::Button::Guide,
+                        pressed: true,
+                    }
+                )
+            })
+        };
+        if guide {
+            self.enter_big_picture();
+        }
+    }
+
     /// Shows or hides the category sidebar (Ctrl+B on the desktop).
-    pub(crate) fn toggle_sidebar(&self) {
-        self.sidebar_toggle
-            .set_active(!self.sidebar_toggle.is_active());
+    pub(crate) fn toggle_sidebar(self: &Rc<Self>) {
+        let visible = !self.state.borrow().settings.sidebar_visible;
+        self.set_sidebar_visible(visible);
+    }
+
+    /// Opens the inline library search field and focuses it (Ctrl+F/Ctrl+K).
+    pub(crate) fn open_search(&self) {
+        if self.search_button.is_active() {
+            self.search.grab_focus();
+            self.search.select_region(0, -1);
+        } else {
+            self.search_button.set_active(true);
+        }
+    }
+
+    /// Closes the search field and clears its filter (Escape/focus loss).
+    pub(crate) fn close_search(&self) {
+        if self.search_button.is_active() {
+            self.search_button.set_active(false);
+        }
+    }
+
+    fn set_sidebar_visible(self: &Rc<Self>, visible: bool) {
+        self.sidebar_revealer.set_reveal_child(visible);
+        self.sidebar_open.set_visible(!visible);
+        self.state.borrow_mut().settings.sidebar_visible = visible;
+        self.schedule_save_settings();
     }
 
     /// Real lifecycle state shared by both presentation layers.
@@ -943,13 +1117,26 @@ impl Ui {
             .unwrap_or(GameStatus::Idle)
     }
 
-    /// True while any game process is still tracked by the launcher.
-    pub fn has_running_game(&self) -> bool {
-        !self.state.borrow().running.is_empty()
-    }
-
     pub(crate) fn cover_path_for_game(&self, game: &Game, animated: bool) -> Option<PathBuf> {
         cover_path_for(&self.cover_index.borrow(), game, animated)
+    }
+
+    /// Registers a cover file written by the manager without rescanning the
+    /// whole covers directory.
+    pub(crate) fn register_cover_path(&self, path: &std::path::Path) {
+        self.cover_index.borrow_mut().insert(path);
+    }
+
+    /// Forgets both stored covers of a game after the manager removed them.
+    pub(crate) fn forget_cover_paths(&self, game_id: &str) {
+        self.cover_index.borrow_mut().remove(game_id);
+    }
+
+    /// Pushes manually chosen Big Picture artwork into the live console view.
+    pub(crate) fn apply_artwork_paths(&self, game_id: &str, paths: ArtworkPaths) {
+        if let Some(bp) = self.big_picture() {
+            bp.apply_artwork(game_id, paths, None);
+        }
     }
 
     pub(crate) fn request_cover_thumb(
@@ -1006,6 +1193,35 @@ impl Ui {
             ui.rebuild();
         });
 
+        let ui = self.clone();
+        self.search_button.connect_toggled(move |button| {
+            if button.is_active() {
+                button.set_visible(false);
+                ui.search_revealer.set_reveal_child(true);
+                ui.search.grab_focus();
+                ui.search.select_region(0, -1);
+            } else {
+                ui.search_revealer.set_reveal_child(false);
+                button.set_visible(true);
+                if !ui.search.text().is_empty() {
+                    ui.search.set_text("");
+                }
+            }
+        });
+        let button = self.search_button.clone();
+        self.search.connect_stop_search(move |_| {
+            button.set_active(false);
+            button.grab_focus();
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let ui = self.clone();
+        focus.connect_leave(move |_| {
+            if ui.search_button.is_active() {
+                ui.close_search();
+            }
+        });
+        self.search.add_controller(focus);
+
         // Scrolling changes which animated covers are visible. Throttle
         // instead of debounce: retune runs every 60 ms while scrolling, so
         // covers entering the viewport start immediately instead of waiting
@@ -1046,15 +1262,12 @@ impl Ui {
         self.scan_button.connect_clicked(move |_| ui.start_scan());
 
         let ui = self.clone();
-        self.sidebar_toggle.connect_toggled(move |button| {
-            let visible = button.is_active();
-            ui.sidebar_revealer.set_reveal_child(visible);
-            {
-                let mut state = ui.state.borrow_mut();
-                state.settings.sidebar_visible = visible;
-            }
-            ui.schedule_save_settings();
-        });
+        self.sidebar_open
+            .connect_clicked(move |_| ui.toggle_sidebar());
+
+        let ui = self.clone();
+        self.sidebar_toggle
+            .connect_clicked(move |_| ui.toggle_sidebar());
 
         let ui = self.clone();
         self.category_list.connect_row_selected(move |_, row| {
@@ -1069,7 +1282,6 @@ impl Ui {
 
         let ui = self.clone();
         self.preferences_button.connect_clicked(move |_| {
-            ui.menu_popover.set_visible(false);
             dialogs::open_settings(ui.clone());
         });
         let ui = self.clone();
@@ -1081,6 +1293,20 @@ impl Ui {
         let ui = self.clone();
         key.connect_key_pressed(move |_, key, _, modifiers| {
             let control = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+            if control
+                && key == gtk::gdk::Key::k
+                && !ui.big_picture().is_some_and(|bp| bp.is_active())
+            {
+                ui.open_search();
+                return glib::Propagation::Stop;
+            }
+            if control
+                && key == gtk::gdk::Key::f
+                && !ui.big_picture().is_some_and(|bp| bp.is_active())
+            {
+                ui.open_search();
+                return glib::Propagation::Stop;
+            }
             if control && key == gtk::gdk::Key::b {
                 // Inside Big Picture Ctrl+B still leaves it; on the desktop it
                 // toggles the category sidebar.
@@ -1101,18 +1327,6 @@ impl Ui {
             glib::Propagation::Proceed
         });
         self.window.add_controller(key);
-        let window = self.window.clone();
-        self.about_button
-            .connect_clicked(move |_| show_about(&window));
-        let application = self.window.application();
-        let ui_quit = self.clone();
-        self.quit_button.connect_clicked(move |_| {
-            ui_quit.save_settings_now();
-            ui_quit.save_library_now();
-            if let Some(application) = &application {
-                application.quit();
-            }
-        });
 
         let ui = self.clone();
         self.window.connect_close_request(move |_| {
@@ -1147,6 +1361,7 @@ impl Ui {
         // again and scrolling position survives.
         self.sync_tiles();
         self.rebuild_view();
+        self.update_category_counts();
         let ordered = self.ordered_visible();
         self.apply_grid_order(&ordered);
 
@@ -1235,8 +1450,17 @@ impl Ui {
     /// disappears from the categories and comes back when re-enabled.
     pub fn refresh_categories(self: &Rc<Self>) {
         let lang = self.lang();
-        let settings = self.state.borrow().settings.clone();
-        fill_category_list(&self.category_list, lang, &settings);
+        let (settings, counts) = {
+            let state = self.state.borrow();
+            (state.settings.clone(), CategoryCounts::new(&state.library))
+        };
+        fill_category_list(
+            &self.category_list,
+            lang,
+            &settings,
+            &counts,
+            &self.category_count_labels,
+        );
         let current = self.state.borrow().filter;
         let mut selected = false;
         let mut child = self.category_list.first_child();
@@ -1252,6 +1476,18 @@ impl Ui {
         }
         if !selected && let Some(row) = self.category_list.row_at_index(0) {
             self.category_list.select_row(Some(&row));
+        }
+    }
+
+    /// Refreshes the game count next to each sidebar category without
+    /// rebuilding the rows (and therefore without touching the selection).
+    fn update_category_counts(&self) {
+        let counts = CategoryCounts::new(&self.state.borrow().library);
+        for (name, label) in self.category_count_labels.borrow().iter() {
+            let count = Filter::from_name(name)
+                .map(|filter| counts.for_filter(filter))
+                .unwrap_or_default();
+            label.set_label(&count.to_string());
         }
     }
 
@@ -1364,7 +1600,8 @@ impl Ui {
     /// Queues the cover of one game for a view. The path is resolved through
     /// the cached directory index, so no `read_dir` runs per tile.
     pub(crate) fn enqueue_cover(&self, target: CoverTarget, game: &Game) {
-        let animated_setting = self.state.borrow().settings.cover_type == CoverType::Animated;
+        let global = self.state.borrow().settings.cover_type;
+        let animated_setting = game.desktop_cover_type(global) == CoverType::Animated;
         let desired = {
             let index = self.cover_index.borrow();
             cover_path_for(&index, game, animated_setting)
@@ -1425,13 +1662,14 @@ impl Ui {
     /// Refreshes a single game in place. Saving a game or downloading one
     /// cover must not rebuild and re-decode every cover in the library.
     pub fn update_tile(self: &Rc<Self>, game_id: &str) {
-        let (game, animated_setting) = {
+        let (game, global) = {
             let state = self.state.borrow();
             let Some(game) = state.library.game(game_id).cloned() else {
                 return;
             };
-            (game, state.settings.cover_type == CoverType::Animated)
+            (game, state.settings.cover_type)
         };
+        let animated_setting = game.desktop_cover_type(global) == CoverType::Animated;
         // A rename changes the sort order in both presentation layers. Covers
         // and other metadata only refresh the affected game, so a full cover
         // update never rebuilds the whole Big Picture list.
@@ -1676,6 +1914,90 @@ impl Ui {
         self.retune_animations();
     }
 
+    /// Starts an animated preview owned by the cover manager. The preview has
+    /// its own generation so reopening a carousel invalidates old workers.
+    /// Decodes are queued with a small budget: a carousel can contain a dozen
+    /// full animations and starting them all at once would stall the dialog.
+    pub(crate) fn start_preview_animation(
+        &self,
+        key: String,
+        picture: gtk::Picture,
+        source: PathBuf,
+        width: i32,
+        height: i32,
+    ) {
+        self.stop_preview_animation(&key);
+        self.preview_queue.borrow_mut().push_back(PreviewTask {
+            key,
+            picture,
+            source,
+            width,
+            height,
+        });
+        self.pump_preview_animations();
+    }
+
+    pub(crate) fn stop_preview_animation(&self, key: &str) {
+        self.preview_queue
+            .borrow_mut()
+            .retain(|task| task.key != key);
+        if let Some(animation) = self.preview_animations.borrow_mut().remove(key) {
+            animated::invalidate(&animation.generation);
+        }
+    }
+
+    pub(crate) fn stop_preview_animations_with_prefix(&self, prefix: &str) {
+        self.preview_queue
+            .borrow_mut()
+            .retain(|task| !task.key.starts_with(prefix));
+        let keys: Vec<String> = self
+            .preview_animations
+            .borrow()
+            .keys()
+            .filter(|key| key.starts_with(prefix))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.stop_preview_animation(&key);
+        }
+    }
+
+    fn pump_preview_animations(&self) {
+        const MAX_PREVIEW_PREPARES: usize = 2;
+        while self.preview_starting.get() < MAX_PREVIEW_PREPARES {
+            let Some(task) = self.preview_queue.borrow_mut().pop_front() else {
+                return;
+            };
+            let generation = Arc::new(AtomicU64::new(1));
+            let my_generation = generation.load(Ordering::SeqCst);
+            self.preview_animations.borrow_mut().insert(
+                task.key.clone(),
+                PreviewAnimation {
+                    picture: task.picture,
+                    generation: generation.clone(),
+                },
+            );
+            let token = animated::next_token();
+            self.preview_tokens
+                .borrow_mut()
+                .insert(token, task.key.clone());
+            self.preview_starting
+                .set(self.preview_starting.get().saturating_add(1));
+            animated::spawn_with_fps_limit(
+                task.key,
+                task.source,
+                generation,
+                my_generation,
+                self.tx.clone(),
+                task.width,
+                task.height,
+                30,
+                token,
+                self.anim_cache_dir.join("preview"),
+            );
+        }
+    }
+
     fn requeue_visible_animations(self: &Rc<Self>) {
         let keys: Vec<String> = self
             .tiles
@@ -1755,7 +2077,7 @@ impl Ui {
                 return false;
             };
             (
-                tile.child.clone().upcast::<gtk::Widget>(),
+                tile.child.clone(),
                 self.grid.clone().upcast::<gtk::Widget>(),
                 &self.grid_scroller,
             )
@@ -1967,6 +2289,7 @@ impl Ui {
             GameStatus::Launching | GameStatus::Running | GameStatus::Stopping
         );
         tile.child.set_sensitive(!busy);
+        tile.edit.set_visible(!busy);
         tile.status_label.set_label(text.unwrap_or(""));
         if spinner {
             tile.status_spinner.set_visible(true);
@@ -2710,11 +3033,21 @@ impl Ui {
                 }
             }
             Job::CoverFrame(frame) => {
-                if let Some(preview) = self.picker_previews.borrow().get(&frame.game_id) {
-                    if preview.generation.load(Ordering::SeqCst) == frame.generation
+                let preview =
+                    self.preview_animations
+                        .borrow()
+                        .get(&frame.game_id)
+                        .map(|animation| {
+                            (
+                                animation.picture.clone(),
+                                animation.generation.load(Ordering::SeqCst),
+                            )
+                        });
+                if let Some((picture, generation)) = preview {
+                    if generation == frame.generation
                         && let Some(texture) = animated::texture_for(frame)
                     {
-                        preview.picture.set_paintable(Some(&texture));
+                        picture.set_paintable(Some(&texture));
                     }
                     return;
                 }
@@ -2732,6 +3065,14 @@ impl Ui {
                 path,
             } => self.apply_thumbnail(target, generation, path),
             Job::AnimationReady { token } => {
+                let preview_key = self.preview_tokens.borrow_mut().remove(&token);
+                if let Some(key) = preview_key {
+                    tracing::debug!("preview animation ready for {key}");
+                    self.preview_starting
+                        .set(self.preview_starting.get().saturating_sub(1));
+                    self.pump_preview_animations();
+                    return;
+                }
                 let key = {
                     let mut scheduler = self.animations.borrow_mut();
                     let key = scheduler.starting.remove(&token);
@@ -2747,6 +3088,14 @@ impl Ui {
                 }
             }
             Job::AnimationEnded { token } => {
+                let preview_key = self.preview_tokens.borrow_mut().remove(&token);
+                if let Some(key) = preview_key {
+                    tracing::debug!("preview animation stopped for {key}");
+                    self.preview_starting
+                        .set(self.preview_starting.get().saturating_sub(1));
+                    self.pump_preview_animations();
+                    return;
+                }
                 let key = {
                     let mut scheduler = self.animations.borrow_mut();
                     scheduler
@@ -3457,7 +3806,7 @@ fn run_cover_update(
     emit_cover_progress(&tx, &tally);
     // Keep the source metadata in memory for the whole run: opening and
     // rewriting the whole JSON file for every game made a large refresh
-    // needlessly slow. The file is only reloaded when the manual picker wrote
+    // needlessly slow. The file is only reloaded when the cover manager wrote
     // to it, so a user selection made during the run still wins.
     let sources_path = cover_sources::sources_file(&dirs);
     let mut sources = cover_sources::CoverSources::open(&sources_path);
@@ -3689,17 +4038,24 @@ fn category_filters(settings: &Settings) -> Vec<Filter> {
     filters
 }
 
-fn fill_category_list(list: &gtk::ListBox, lang: Lang, settings: &Settings) {
+fn fill_category_list(
+    list: &gtk::ListBox,
+    lang: Lang,
+    settings: &Settings,
+    counts: &CategoryCounts,
+    count_labels: &RefCell<HashMap<&'static str, gtk::Label>>,
+) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
+    count_labels.borrow_mut().clear();
     let epic_icon = icon_name("epic-symbolic", "applications-games-symbolic");
     // Never fall back to a gamepad: a missing Steam icon must be visible as a
     // broken icon (and logged), not silently replaced by another symbol.
     let steam_icon = icon_name("steam-symbolic", "steam-symbolic");
     for filter in category_filters(settings) {
         let icon = match filter {
-            Filter::All => "game-controller-symbolic".to_string(),
+            Filter::All => icon_name("view-grid-symbolic", "view-app-grid-symbolic"),
             Filter::Steam => steam_icon.clone(),
             Filter::Epic => epic_icon.clone(),
             Filter::Local => "folder-symbolic".to_string(),
@@ -3709,9 +4065,17 @@ fn fill_category_list(list: &gtk::ListBox, lang: Lang, settings: &Settings) {
         row.set_widget_name(filter.name());
         let image = gtk::Image::builder()
             .icon_name(&icon)
-            .pixel_size(20)
+            .pixel_size(18)
             .build();
         row.add_prefix(&image);
+        let count = gtk::Label::builder()
+            .label(counts.for_filter(filter).to_string())
+            .valign(gtk::Align::Center)
+            .xalign(1.0)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        row.add_suffix(&count);
+        count_labels.borrow_mut().insert(filter.name(), count);
         list.append(&row);
     }
 }
@@ -3821,6 +4185,29 @@ mod tests {
         let shown = category_filters(&enabled);
         assert!(shown.contains(&Filter::Local));
         assert!(shown.contains(&Filter::Fixed));
+    }
+
+    #[test]
+    fn category_counts_ignore_hidden_games_and_track_online_fix() {
+        let root = tempfile::tempdir().unwrap();
+        let mut library = Library::open(root.path().join("library.json")).library;
+        let mut steam = Game::new("steam:1", "Steam", Source::Steam, LaunchMode::Steam);
+        steam.online_fix = true;
+        let epic = Game::new("epic:1", "Epic", Source::Epic, LaunchMode::Epic);
+        let local = Game::new("local:1", "Local", Source::Local, LaunchMode::Native);
+        let mut hidden = Game::new("local:2", "Hidden", Source::Local, LaunchMode::Native);
+        hidden.hidden = true;
+        library.add(steam);
+        library.add(epic);
+        library.add(local);
+        library.add(hidden);
+
+        let counts = CategoryCounts::new(&library);
+        assert_eq!(counts.for_filter(Filter::All), 3);
+        assert_eq!(counts.for_filter(Filter::Steam), 1);
+        assert_eq!(counts.for_filter(Filter::Epic), 1);
+        assert_eq!(counts.for_filter(Filter::Local), 1);
+        assert_eq!(counts.for_filter(Filter::Fixed), 1);
     }
 
     #[test]

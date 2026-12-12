@@ -9,8 +9,8 @@
 //! pool, scaled, and stored in the thumbnail cache. Subsequent starts load the
 //! cached thumbnail directly.
 //!
-//! The originals are never modified: the editor and the cover picker still use
-//! them, and a failed thumbnail falls back to loading the original.
+//! The originals are never modified: only cached, scaled files reach
+//! `GtkPicture`, and a failed thumbnail falls back to the original.
 
 use std::fs;
 use std::io::Cursor;
@@ -111,7 +111,12 @@ impl ThumbPool {
 
 /// Returns a cache path for the given cover and size, generating it when
 /// needed. `None` means the caller should fall back to the original file.
-fn ensure_thumbnail(cache_dir: &Path, source: &Path, width: u32, height: u32) -> Option<PathBuf> {
+pub(crate) fn ensure_thumbnail(
+    cache_dir: &Path,
+    source: &Path,
+    width: u32,
+    height: u32,
+) -> Option<PathBuf> {
     let Ok(meta) = fs::metadata(source) else {
         tracing::warn!("cover not found: {}", source.display());
         return None;

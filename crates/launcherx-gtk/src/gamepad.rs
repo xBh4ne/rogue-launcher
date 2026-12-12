@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -215,7 +216,10 @@ fn read_device(path: PathBuf, tx: Sender<Event>, wake: Option<Arc<std::os::fd::O
     if let Some(wake) = &wake {
         wakeup::write_byte(std::os::fd::AsRawFd::as_raw_fd(wake.as_ref()));
     }
-    let mut state = DeviceState::default();
+    let mut state = DeviceState {
+        guide: guide_button(file.as_raw_fd()),
+        ..DeviceState::default()
+    };
     let mut packet = [0u8; 8];
     loop {
         if file.read_exact(&mut packet).is_err() {
@@ -245,11 +249,40 @@ struct DeviceState {
     stick: [bool; 4],
     axis_dirs: [Option<Direction>; 4],
     triggers: [bool; 2],
+    /// Joystick button number that reports `BTN_MODE`, when the ioctl works.
+    guide: Option<u8>,
 }
 
 const AXIS_ENTER: f32 = 0.55;
 const AXIS_LEAVE: f32 = 0.32;
 const MAX_AXIS: f32 = 32767.0;
+
+/// `BTN_MODE` and the joystick button-map ioctl from `linux/joystick.h`.
+///
+/// The legacy joystick API numbers buttons per device, so "the button in the
+/// middle" is not always number 8 (Xbox) or 16 (some PlayStation drivers).
+/// `JSIOCGBTNMAP` returns the actual key code for every joystick button, which
+/// lets us find `BTN_MODE` (the standard center/guide button) on every pad.
+const BTN_MISC: u16 = 0x100;
+const KEY_MAX: u16 = 0x2ff;
+const BTN_MODE: u16 = 0x13c;
+const BTN_MAP_LEN: usize = (KEY_MAX - BTN_MISC + 1) as usize;
+const JSIOCGBTNMAP: libc::c_ulong =
+    ((2u32 << 30) | (((BTN_MAP_LEN * 2) as u32) << 16) | (('j' as u32) << 8) | 0x34)
+        as libc::c_ulong;
+
+fn guide_button(fd: std::os::fd::RawFd) -> Option<u8> {
+    let mut map = [0u16; BTN_MAP_LEN];
+    // SAFETY: the fd is an open joystick device and `map` is large enough for
+    // the request size encoded in JSIOCGBTNMAP.
+    let result = unsafe { libc::ioctl(fd, JSIOCGBTNMAP, map.as_mut_ptr()) };
+    if result < 0 {
+        return None;
+    }
+    map.iter()
+        .position(|code| *code == BTN_MODE)
+        .map(|index| index as u8)
+}
 
 impl DeviceState {
     fn decode(&mut self, packet: &[u8; 8]) -> Vec<Event> {
@@ -269,6 +302,23 @@ impl DeviceState {
     }
 
     fn button(&mut self, number: u8, pressed: bool, initial: bool, events: &mut Vec<Event>) {
+        // The center button is where the device's button map says BTN_MODE is,
+        // not a fixed joystick index. Check it before the D-pad numbers because
+        // a PlayStation pad can place BTN_MODE on 11-14. Fall back to the Xbox
+        // layout (8) when the ioctl is unavailable.
+        let is_guide = match self.guide {
+            Some(guide) => number == guide,
+            None => number == 8,
+        };
+        if is_guide {
+            if !initial {
+                events.push(Event::Button {
+                    button: Button::Guide,
+                    pressed,
+                });
+            }
+            return;
+        }
         let direction = match number {
             11 => Some(Direction::Up),
             12 => Some(Direction::Down),
@@ -289,7 +339,6 @@ impl DeviceState {
             5 => Button::RightBumper,
             6 => Button::Back,
             7 => Button::Start,
-            8 => Button::Guide,
             9 => Button::LeftStick,
             10 => Button::RightStick,
             _ => return,
@@ -504,6 +553,35 @@ mod tests {
             vec![Event::Button {
                 button: Button::East,
                 pressed: false
+            }]
+        );
+    }
+
+    #[test]
+    fn center_button_follows_the_device_button_map() {
+        // A PlayStation pad may put BTN_MODE on a different joystick index.
+        let mut state = DeviceState {
+            guide: Some(12),
+            ..DeviceState::default()
+        };
+        assert_eq!(
+            state.decode(&packet(1, 12, 1, false)),
+            vec![Event::Button {
+                button: Button::Guide,
+                pressed: true
+            }]
+        );
+        // Button 8 is not the guide on this device; it must not open Big
+        // Picture by mistake.
+        assert!(state.decode(&packet(1, 8, 1, false)).is_empty());
+
+        // Without the ioctl fall back to the Xbox layout.
+        let mut fallback = DeviceState::default();
+        assert_eq!(
+            fallback.decode(&packet(1, 8, 1, false)),
+            vec![Event::Button {
+                button: Button::Guide,
+                pressed: true
             }]
         );
     }

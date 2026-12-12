@@ -3,6 +3,7 @@
 mod animated;
 mod app;
 mod artwork_fetch;
+mod asset_manager;
 mod backdrop;
 mod bigpicture;
 mod card_grid;
@@ -61,7 +62,7 @@ struct Args {
     /// Restrict --check-covers to one provider (igdb, rawg, steamgriddb, ...).
     #[arg(long, value_name = "PROVIDER")]
     provider: Option<String>,
-    /// Open the cover picker for a game id on startup (diagnostics).
+    /// Open the cover manager for a game id on startup (diagnostics).
     #[arg(long, value_name = "GAME_ID")]
     pick_cover: Option<String>,
     /// Start directly in the controller-first Big Picture interface.

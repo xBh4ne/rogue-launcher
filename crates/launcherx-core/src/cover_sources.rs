@@ -88,7 +88,7 @@ impl CoverSources {
         }
     }
 
-    /// Reloads from disk only when another writer (the manual cover picker)
+    /// Reloads from disk only when another writer (the cover manager)
     /// changed the file. Avoids re-reading and re-parsing the whole cache for
     /// every download of a long cover update.
     pub fn reload_if_changed(&mut self) {

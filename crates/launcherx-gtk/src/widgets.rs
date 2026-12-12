@@ -186,11 +186,10 @@ fn start_marquee(scroll: &gtk::ScrolledWindow, marquee: &Rc<RefCell<Option<glib:
     *marquee.borrow_mut() = Some(id);
 }
 
-pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
+pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Overlay {
     let lang = ui.lang();
     let button = gtk::Button::builder()
         .css_classes(["card"])
-        .tooltip_text(i18n::tr(lang, "tile_tooltip"))
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::Start)
         .hexpand(true)
@@ -405,41 +404,63 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
             }
         });
     }
-    button.add_controller(motion);
-    // A legacy controller in the capture phase sees the raw button press
-    // before GtkButton/GtkListBoxRow consume it, so mouse actions are reliable.
-    let controller = gtk::EventControllerLegacy::new();
-    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // Normal button activation (keyboard) launches the game. The pointer path
+    // is captured before the button's own gesture so the whole card except the
+    // pencil is always a launch target; the pencil is a sibling overlay and
+    // never reaches this controller.
     let press_ui = ui.clone();
     let press_id = game.id.clone();
-    controller.connect_event(move |_, event| {
-        if event.event_type() == gtk::gdk::EventType::ButtonPress
-            && let Some(button) = event.downcast_ref::<gtk::gdk::ButtonEvent>()
-        {
-            match button.button() {
-                1 => {
-                    tracing::info!("tile left-click: launching {press_id}");
-                    press_ui.launch_game(&press_id);
-                    return glib::Propagation::Stop;
-                }
-                3 => {
-                    tracing::info!("tile right-click: editing {press_id}");
-                    dialogs::open_editor(press_ui.clone(), &press_id);
-                    return glib::Propagation::Stop;
-                }
-                _ => {}
-            }
-        }
-        glib::Propagation::Proceed
+    button.connect_clicked(move |_| {
+        tracing::info!("tile keyboard: launching {press_id}");
+        press_ui.launch_game(&press_id);
     });
-    button.add_controller(controller);
+    let click_ui = ui.clone();
+    let click_id = game.id.clone();
+    let click = gtk::GestureClick::new();
+    click.set_button(gtk::gdk::BUTTON_PRIMARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    click.connect_pressed(move |gesture, _, _, _| {
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        tracing::info!("tile left-click: launching {click_id}");
+        click_ui.launch_game(&click_id);
+    });
+    button.add_controller(click);
+
+    let edit = gtk::Button::builder()
+        .icon_name("document-edit-symbolic")
+        .tooltip_text(i18n::tr(lang, "edit_game"))
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .margin_top(8)
+        .margin_end(8)
+        .css_classes(["flat", "tile-edit"])
+        .build();
+    let edit_ui = ui.clone();
+    let edit_id = game.id.clone();
+    edit.connect_clicked(move |_| {
+        tracing::info!("tile pencil: editing {edit_id}");
+        dialogs::open_editor(edit_ui.clone(), &edit_id);
+    });
+
+    let tile = gtk::Overlay::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::Fill)
+        .css_classes(["tile"])
+        .child(&button)
+        .build();
+    tile.add_overlay(&edit);
+    tile.set_measure_overlay(&edit, false);
+    tile.add_controller(motion);
 
     // Keep a handle so a single game can be refreshed without rebuilding the
     // whole grid (which would re-decode every cover).
     ui.tiles.borrow_mut().insert(
         game.id.clone(),
         TileHandle {
-            child: button.clone(),
+            child: tile.clone().upcast::<gtk::Widget>(),
+            edit: edit.clone(),
             picture,
             name: name.clone(),
             status_overlay: status_overlay.clone(),
@@ -453,8 +474,8 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Button {
         },
     );
     ui.enqueue_cover(CoverTarget::Grid(game.id.clone()), game);
-    cursors::apply_tree(&button);
-    button
+    cursors::apply_tree(&tile);
+    tile
 }
 
 /// Thumbnail size requested for grid covers.

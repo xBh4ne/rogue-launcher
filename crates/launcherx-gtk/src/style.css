@@ -51,7 +51,7 @@ window {
   transition: opacity 140ms ease;
 }
 
-.card:hover .grid-title,
+.tile:hover .grid-title,
 .grid-title.force-visible {
   opacity: 1;
 }
@@ -107,7 +107,7 @@ window {
   font-size: 20px;
 }
 
-.card:hover .hover-overlay {
+.tile:hover .hover-overlay {
   opacity: 1;
 }
 
@@ -120,7 +120,7 @@ window {
   box-shadow: none;
 }
 
-.card:hover .grid-cover {
+.tile:hover .grid-cover {
   box-shadow: 0 4px 16px alpha(black, 0.4);
 }
 
@@ -128,8 +128,31 @@ window {
   transition: background-color 120ms ease;
 }
 
-.card:hover {
+.tile:hover .card {
   background-color: alpha(currentColor, 0.08);
+}
+
+/* Small pencil on the top-right of a card. It only appears while the tile is
+   hovered, so the whole rest of the card remains a single launch target. */
+.tile-edit {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: alpha(black, 0.55);
+  color: white;
+  box-shadow: 0 1px 4px alpha(black, 0.35);
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.tile:hover .tile-edit,
+.tile-edit:focus {
+  opacity: 1;
+}
+
+.tile-edit:hover {
+  background-color: alpha(black, 0.75);
 }
 
 .status-overlay {
@@ -280,24 +303,53 @@ preferencespage > scrolledwindow > viewport > clamp > box {
   color: @error_color;
 }
 
-/* Cover picker results */
-.picker-card {
-  padding: 6px;
-  border-radius: 10px;
-  transition: background-color 120ms ease;
-}
-
-.picker-card:hover {
-  background-color: alpha(currentColor, 0.08);
-}
-
-.picker-preview {
-  border-radius: 8px;
-  background-color: transparent;
-}
-
+/* Provider ordering in Preferences. */
 .provider-row:drop(active) {
   box-shadow: inset 0 0 0 2px @accent_bg_color;
+}
+
+/* Desktop category sidebar: a lighter surface than the grid, so the navigation
+   column is distinct even with the window background behind the tiles. The
+   Adwaita header bar inside it is flattened into the same surface, otherwise
+   its bottom border cuts the column in two. The revealer clips the whole box,
+   so hiding it leaves no coloured strip. */
+.desktop-sidebar {
+  background-color: alpha(@window_fg_color, 0.08);
+}
+
+.desktop-sidebar headerbar,
+.desktop-sidebar headerbar:backdrop {
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+
+/* Asset manager cards. */
+.asset-card {
+  background-color: alpha(@window_fg_color, 0.04);
+  border: 1px solid alpha(@window_fg_color, 0.06);
+  border-radius: 14px;
+  padding: 18px;
+}
+
+.asset-preview {
+  border-radius: 10px;
+  background-color: alpha(@window_fg_color, 0.05);
+}
+
+.asset-thumb {
+  border-radius: 8px;
+  background-color: alpha(@window_fg_color, 0.05);
+}
+
+.asset-tile {
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.asset-tile:hover {
+  background-color: alpha(@window_fg_color, 0.08);
 }
 
 /* Sidebar resize handle: a thin hit area that only shows on hover. */

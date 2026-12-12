@@ -68,7 +68,14 @@ accounts, no logins, no game installation/update management.
   monitor.
 - Controller support uses the Linux joystick API (`/dev/input/js*`) with no new
   crate. `LAUNCHERX_GAMEPAD_DEVICE` is a diagnostic override for self-contained
-  tests. Keep controller reading off the GTK main thread.
+  tests. Keep controller reading off the GTK main thread. The desktop runs its
+  own reader for the center/guide button (`BTN_MODE`, found with
+  `JSIOCGBTNMAP`, fallback js button 8); pressing it opens Big Picture even
+  before the console page has been built. This reader is created lazily and is
+  skipped on a `--big-picture` start, then started when Big Picture is left, so
+  a diagnostic FIFO never has two competing readers. It must drain its wakeup
+  pipe before polling, or the watch spins. Big Picture keeps its own reader;
+  both may open the same real joystick device.
 - Big Picture must not rebuild the hidden desktop while it is visible: `Ui`
   defers that work and rebuilds once on exit. Keep the library grid virtualized
   and all backdrops generated and cached on workers.
@@ -85,7 +92,8 @@ accounts, no logins, no game installation/update management.
   - `crates/launcherx-gtk`: binary `rogue-launcher`. GTK4/Libadwaita UI, background
     threads sending `Job`s to the main loop via `mpsc` + a self-pipe wakeup.
     `app.rs` owns the window and job dispatch, `widgets.rs` builds tiles/rows,
-    `cover_index.rs` resolves cover files, `thumbs.rs` generates cached
+    `cover_index.rs` resolves cover files, `asset_manager.rs` edits the
+    per-game covers and Big Picture artwork, `thumbs.rs` generates cached
     thumbnails, `animated.rs` decodes animation frames and `cursors.rs` gives
     every actionable control the pointer cursor (text fields keep I-beam).
     `bigpicture/` is the console-style presentation layer (orchestrator,
@@ -95,8 +103,12 @@ accounts, no logins, no game installation/update management.
     `artwork.rs` owns the asset cache. `game_session.rs` owns each spawned
     game child on a worker and reports its lifecycle.
 - The desktop and Big Picture are two pages of one `gtk::Stack` in the same
-  window. `Ui` owns the shared state; both modes read the same `Library`,
-  `Settings`, cover cache, `running` tracker and launch code.
+  window. The console page is hosted in an overlay whose measured child is
+  empty and whose page overlay is not measured: its full-window backdrop size
+  requests must never become the window minimum, or the desktop cannot shrink
+  below the monitor size after leaving Big Picture. `Ui` owns the shared state;
+  both modes read the same `Library`, `Settings`, cover cache, `running` tracker
+  and launch code.
 - State lives in XDG dirs; see `AppDirs` in core. JSON files are written
   atomically; settings file is private.
 - Game ids are stable (`steam:<appid>`, `epic:<ns>:<item>`, `local:<folder hash>`).
@@ -197,7 +209,8 @@ accounts, no logins, no game installation/update management.
   Sources smaller than the requested size are still re-encoded: animated WebP
   cannot be rendered by `GtkPicture` and turns into a broken-image icon. This
   applies to the Big Picture hero too, not just tiles. Originals are still used
-  by the editor and the cover picker. Big Picture covers are painted through a
+  by the editor for file operations; every manager preview, static or animated,
+  goes through the thumbnail or animation cache. Big Picture covers are painted through a
   non-measured `GtkOverlay` frame: `GtkPicture` reports the paintable's natural
   size and the Detail asks for a larger thumbnail of the same game, so an
   unguarded picture widened the tile and reflowed the whole grid when the big
@@ -228,22 +241,31 @@ accounts, no logins, no game installation/update management.
   that order, so switching sections never destroys widgets or re-decodes
   covers. Covers are
   loaded a few per main-loop tick after the window appears, never all at once
-  during startup. Categories live in a collapsible sidebar with a fixed width
-  (`SIDEBAR_WIDTH`, 190 px): it cannot be resized, only shown or hidden, and
-  that state is stored in settings. The sidebar uses the bundled
-  `game-controller-symbolic.svg`, `steam-symbolic.svg`, `epic-symbolic.svg` and
-  `online-fix-symbolic.svg` (wrench) instead of theme icons, so every install
-  sees the same marks; never rely on the `EpicGamesLauncher` or
-  `input-gaming-symbolic` icons from the system theme.
-  Left click launches, right click opens the editor. The desktop header keeps
-  only the sidebar toggle and reload (Ctrl+R) on the left, with search,
-  Big Picture and the menu on the right; Ctrl+B toggles the sidebar. The
-  categories follow the enabled import sources: turning Steam, Epic or local
-  folders off in Preferences removes that category from the sidebar until it is
-  turned back on.
+  during startup. Categories live in a full-height collapsible sidebar with a
+  fixed width (`SIDEBAR_WIDTH`, 280 px) and a surface lighter than the grid: it
+  cannot be resized, only shown or hidden, and that state is stored in settings.
+  Its own header has the collapse toggle and the centered product name; the
+  Adwaita header bar inside the column is flattened so the surface is continuous
+  from the window top to the bottom. Every category shows a right-aligned count
+  of visible games. The All category uses the theme's `view-grid-symbolic`
+  (four panes), while Steam/Epic/Local/Online-fix use the bundled marks instead
+  of theme icons, so every install sees the same marks; never rely on the
+  `EpicGamesLauncher` or `input-gaming-symbolic` icons from the system theme.
+  At the bottom of the column a dim, left-aligned version button (`v1.0.39`)
+  opens the About dialog; About is only in the sidebar. Left click launches;
+  the small pencil that appears on hover in the top-right opens the editor. The
+  grid header keeps the reload action (Ctrl+R) on the content side, so it
+  remains when the sidebar is hidden, with an inline search field that expands
+  from its button to the right and hides that button while open; it closes
+  when focus leaves it (Ctrl+K or Ctrl+F focuses it). Big Picture and the
+  settings gear stay on the right; the gear opens Preferences directly and
+  there is no quit item in the header. Ctrl+B toggles the sidebar. The
+  categories follow the enabled
+  import sources: turning Steam, Epic or local folders off in Preferences
+  removes that category from the sidebar until it is turned back on.
   Adding folders and refreshing covers live in Preferences, and the empty state
   offers the folder picker while no local games exist.
-- Two cover actions exist in desktop Preferences and Big Picture settings,
+- Two cover actions exist in desktop Preferences,
   side by side and labelled, never as a bare refresh icon: "missing" fetches
   only games without a valid cover, while "re-download all" re-searches every
   game and, for a game where no enabled provider finds anything, deletes the
@@ -286,12 +308,30 @@ accounts, no logins, no game installation/update management.
   action. Diagnostics are also written to `logs/launcher-x.log`;
   secrets are never logged. `rogue-launcher --check-covers "Title" --provider igdb`
   probes the full request/selection/download path.
-  The manual cover picker queries all enabled providers in parallel, shows
-  source/resolution metadata, and loads previews incrementally through the
-  thumbnail cache. Source priority is edited by dragging the handle (or the
+  The per-game cover manager (`asset_manager.rs`) opens from the editor and is
+  local-first: the cover card shows the current static/animated file (falling
+  back to the other type), a static/animated carousel and a per-game
+  Default/Static/Animated display preference. Picking a static or animated
+  cover only sets that artwork; it never changes the display preference, which
+  moves only when the combo is used (or follows the global setting on
+  Default). Custom files are static covers only and land in the static carousel
+  next to provider art; removal clears both stored cover files, the manual
+  source entry and `game.cover`. Carousel previews animate through the shared
+  frame worker, including the current animated cover, with at most two decodes
+  queued at a time in `cache/animations/preview` (one 168×252 size so the grid
+  cache is never pruned by the manager). Applying a cover rewrites only that
+  local carousel tile; the library save is debounced and the cover-source write
+  happens on a worker, so the dialog stays responsive. The same panel manages
+  the Big Picture title
+  logo, square icon and hero background with their own carousels and remove
+  actions. Source priority is edited by dragging the handle (or the
   arrow buttons) in Preferences; rows are always rebuilt from a single state so
   reordering cannot duplicate providers.
-- Animated vs static covers are chosen with a switch in global Preferences.
+- Animated vs static covers are chosen with a switch in global Preferences and
+  per game with a Default/Static/Animated preference; Big Picture only ever
+  uses the static cover and exposes no cover editing. The desktop resolves the
+  per-game preference through `cover_path_for`, falling back to the other
+  stored type when the wanted one is missing.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
   Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).
 - Steam import skips Proton builds, runtimes and redistributables. Rescans drop
@@ -313,7 +353,8 @@ accounts, no logins, no game installation/update management.
   wrapping FlowBox. A missing
   executable or platform becomes an attention banner whose button reuses the
   existing executable picker; there is no "No" badge or empty column. It then edits name,
-  executable, arguments and cover. There is no launch-mode choice. Proton,
+  executable and arguments; its cover row opens the asset manager, which owns
+  static/animated covers and the Big Picture artwork. There is no launch-mode choice. Proton,
   WINEPREFIX and Windows components appear only for Windows Proton launches,
   never for native Linux or plain store launches. The prefix row's Reset is
   disabled without a custom prefix and asks for confirmation. The cover search
@@ -534,12 +575,10 @@ accounts, no logins, no game installation/update management.
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
   are shown until the real icon arrives), and the Home rail only requests
   covers around the viewport even though it lists the whole library.
-- The Big Picture exit confirmation is a small modal `adw::Window` with two
-  ordinary buttons, not an `adw::AlertDialog`: pad input drives its focus and
-  activation directly (`bigpicture/exit_confirm.rs`). Leaving Big Picture
-  restores the exact desktop geometry and maximized state once the fullscreen
-  transition settles, because `unfullscreen()` alone leaves the window at the
-  monitor size on some compositors.
+- Leaving Big Picture is immediate: the exit pill (or B/Esc from Home) returns
+  to the desktop with no confirmation modal, because a modal could not be driven
+  reliably by the pad. The previous desktop geometry and maximized state are
+  restored once the fullscreen transition settles.
 - Big Picture launches keep the launcher open. There is no cover/spinner
   overlay: the Play pill of the selected game writes the state ("Avvio…" then
   "IN GIOCO") and is insensitive while the session lasts. After 1.8 s, or 8 s
@@ -588,11 +627,14 @@ accounts, no logins, no game installation/update management.
 - The desktop and Big Picture both use the bundled Nunito
   (`assets/fonts/Nunito-Variable.ttf`), with the family in `style.css` and the
   `.bp-root` rule in `bigpicture.css`. GTK cannot register a font file, so
-  `fonts.rs` writes a small fontconfig config that includes the system one plus
-  the bundled folder and points `FONTCONFIG_FILE` at it before GTK starts. The
-  AppImage, install script and AUR package all ship the font under
-  `/usr/share/rogue-launcher/fonts`. Do not introduce per-widget fonts that
-  bypass it.
+  `fonts.rs` copies the bundled file out of the AppImage squashfs into the user
+  cache (a stable, ordinary file instead of a mmap of a random read-only mount),
+  writes a small fontconfig config that includes the system one plus that folder
+  and points `FONTCONFIG_FILE` at it before GTK starts. The AppImage, install
+  script and AUR package all ship the font under
+  `/usr/share/rogue-launcher/fonts`; the AppImage build unpacks the finished
+  image and compares the font byte-for-byte with the source. Do not introduce
+  per-widget fonts that bypass it.
 - Keep repository text and this file in English.
 
 ## Verification

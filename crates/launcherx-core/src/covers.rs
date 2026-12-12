@@ -160,25 +160,6 @@ pub fn fetch_for_game(
     )
 }
 
-/// Downloads a specific grid chosen in the cover picker.
-pub fn download_grid(
-    client: &SgdbClient,
-    game: &Game,
-    grid: &crate::sgdb::Grid,
-    kind: GridType,
-    dirs: &AppDirs,
-) -> Result<PathBuf, CoverError> {
-    let bytes = client.download(&grid.url)?;
-    save_cover(
-        &dirs.covers_dir(),
-        &game.id,
-        kind,
-        &grid.url,
-        &grid.mime,
-        &bytes,
-    )
-}
-
 /// Downloads an Epic catalog cover (no SteamGridDB key needed).
 pub fn download_url(url: &str, game: &Game, dirs: &AppDirs) -> Result<PathBuf, CoverError> {
     let mut response = crate::net::api_agent()
@@ -211,6 +192,24 @@ pub fn download_url(url: &str, game: &Game, dirs: &AppDirs) -> Result<PathBuf, C
     )
 }
 
+/// Returns a previously downloaded preview for `url`, without touching the
+/// network. Used by the manager to reuse the preview payload when applying the
+/// same full-size artwork.
+pub fn cached_thumbnail(dirs: &AppDirs, url: &str) -> Option<PathBuf> {
+    if url.is_empty() {
+        return None;
+    }
+    let hash = crate::util::fnv1a_hex(url);
+    let dir = dirs.cache_thumbs_dir();
+    for extension in ["jpg", "png", "webp", "gif", "avif"] {
+        let path = dir.join(format!("{hash}.{extension}"));
+        if path.is_file() && fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// Downloads a thumbnail into the cache and returns its local path.
 ///
 /// The file name is derived from the URL, so repeated searches and multiple
@@ -220,15 +219,12 @@ pub fn cache_thumbnail(dirs: &AppDirs, url: &str) -> Result<PathBuf, CoverError>
     if url.is_empty() || (!url.starts_with("https://") && !url.starts_with("http://")) {
         return Err(CoverError::Thumbnail(format!("invalid URL: {url}")));
     }
+    if let Some(path) = cached_thumbnail(dirs, url) {
+        return Ok(path);
+    }
     let dir = dirs.cache_thumbs_dir();
     fs::create_dir_all(&dir)?;
     let hash = crate::util::fnv1a_hex(url);
-    for extension in ["jpg", "png", "webp", "gif", "avif"] {
-        let path = dir.join(format!("{hash}.{extension}"));
-        if path.is_file() && fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
-            return Ok(path);
-        }
-    }
 
     let agent = crate::net::download_agent();
     let mut response = agent

@@ -101,7 +101,7 @@ impl CoverSize {
 }
 
 /// Fixed width of the desktop category sidebar.
-pub const SIDEBAR_WIDTH: i32 = 190;
+pub const SIDEBAR_WIDTH: i32 = 280;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
