@@ -469,24 +469,20 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Gestisci copertine…",
         },
         "desktop_cover" => match lang {
-            En => "Desktop cover",
-            It => "Copertina desktop",
+            En => "Cover",
+            It => "Copertina",
         },
         "title_logo" => match lang {
-            En => "Title logo",
-            It => "Logo del titolo",
+            En => "Title",
+            It => "Titolo",
         },
         "square_icon" => match lang {
-            En => "Square icon",
-            It => "Icona quadrata",
+            En => "Icon",
+            It => "Icona",
         },
         "background_art" => match lang {
             En => "Background",
             It => "Sfondo",
-        },
-        "big_picture_artwork" => match lang {
-            En => "Big Picture artwork",
-            It => "Artwork Big Picture",
         },
         "available_artwork" => match lang {
             En => "Available artwork",

@@ -251,7 +251,7 @@ accounts, no logins, no game installation/update management.
   (four panes), while Steam/Epic/Local/Online-fix use the bundled marks instead
   of theme icons, so every install sees the same marks; never rely on the
   `EpicGamesLauncher` or `input-gaming-symbolic` icons from the system theme.
-  At the bottom of the column a dim, left-aligned version button (`v1.0.40`)
+  At the bottom of the column a dim, left-aligned version button (`v1.0.41`)
   opens the About dialog; About is only in the sidebar. Left click launches;
   the small pencil that appears on hover in the top-right opens the editor. The
   grid header keeps the reload action (Ctrl+R) on the content side, so it
@@ -309,7 +309,9 @@ accounts, no logins, no game installation/update management.
   secrets are never logged. `rogue-launcher --check-covers "Title" --provider igdb`
   probes the full request/selection/download path.
   The per-game cover manager (`asset_manager.rs`) opens from the editor and is
-  local-first: the cover card shows the current static/animated file (falling
+  local-first: one Chrome-style tab strip (Cover, Icon, Title, Background) over
+  a single fixed surface, with one section visible at a time. The Cover tab
+  shows the current static/animated file (falling
   back to the other type), a static/animated carousel and a per-game
   Default/Static/Animated display preference. Picking a static or animated
   cover only sets that artwork; it never changes the display preference, which
@@ -321,10 +323,11 @@ accounts, no logins, no game installation/update management.
   queued at a time in `cache/animations/preview` (one 168×252 size so the grid
   cache is never pruned by the manager). Applying a cover rewrites only that
   local carousel tile; the library save is debounced and the cover-source write
-  happens on a worker, so the dialog stays responsive. The same panel manages
-  the Big Picture title
-  logo, square icon and hero background with their own carousels and remove
-  actions. Source priority is edited by dragging the handle (or the
+  happens on a worker, so the dialog stays responsive. The Icon, Title and
+  Background tabs manage
+  the Big Picture square icon, title logo and hero background with their own
+  carousels and remove actions. Source priority is edited by dragging the
+  handle (or the
   arrow buttons) in Preferences; rows are always rebuilt from a single state so
   reordering cannot duplicate providers.
 - Animated vs static covers are chosen with a switch in global Preferences and

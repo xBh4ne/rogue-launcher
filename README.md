@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.40-brightgreen?style=flat-square" alt="Download 1.0.40"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.0.41-brightgreen?style=flat-square" alt="Download 1.0.41"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -120,14 +120,16 @@ path.
   cached on disk, and off-screen or modal-covered grids pause). If an animated
   grid is missing, a static one is used instead. Epic games can also use their
   official catalog art without an API key.
-  Each game has a **cover manager** in its editor: separate static and animated
-  carousels with animated previews, a per-game **Default / Static / Animated**
-  desktop preference, and a custom static cover from disk. Choosing static or
-  animated art never changes the display preference; only its own control does.
-  Applying art updates only that carousel tile, so the dialog stays responsive.
-  The same panel manages the Big Picture title logo, square icon and hero
-  background with their own carousels. Big Picture itself never edits covers and
-  always uses static artwork.
+  Each game has a **cover manager** in its editor with Chrome-style tabs
+  (**Cover**, **Icon**, **Title**, **Background**) over one fixed panel. The
+  Cover tab has separate static and animated carousels with animated previews,
+  a per-game **Default / Static / Animated** desktop preference, and a custom
+  static cover from disk. Choosing static or animated art never changes the
+  display preference; only its own control does. Applying art updates only that
+  carousel tile, so the dialog stays responsive. The Icon, Title and Background
+  tabs manage the Big Picture square icon, logo and hero with their own
+  carousels. Big Picture itself never edits covers and always uses static
+  artwork.
 - **Desktop grid.** Covers use a desktop-only **Small / Medium / Large** preset
   as their base width; the number of columns
   follows the window width and the tiles stretch so every row ends flush. Tiles
@@ -320,14 +322,14 @@ The stable package is updated with `packaging/aur/update.sh` after a release.
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.0.40-x86_64.AppImage`).
+(`RogueLauncher-1.0.41-x86_64.AppImage`).
 
 An AppImage cannot install system packages. Install the runtime dependencies
 above first; on Arch/CachyOS the AUR package is the simpler path.
 
 ```sh
-chmod +x RogueLauncher-1.0.40-x86_64.AppImage
-./RogueLauncher-1.0.40-x86_64.AppImage
+chmod +x RogueLauncher-1.0.41-x86_64.AppImage
+./RogueLauncher-1.0.41-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -339,7 +341,7 @@ Microsoft components it installs are downloaded at runtime. Running it directly
 requires FUSE; without FUSE use:
 
 ```sh
-./RogueLauncher-1.0.40-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.0.41-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source

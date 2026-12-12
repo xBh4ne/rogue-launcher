@@ -69,15 +69,6 @@ impl Slot {
         }
     }
 
-    fn title(self, lang: Lang) -> &'static str {
-        match self {
-            Self::CoverStatic | Self::CoverAnimated => i18n::tr(lang, "desktop_cover"),
-            Self::Logo => i18n::tr(lang, "title_logo"),
-            Self::Icon => i18n::tr(lang, "square_icon"),
-            Self::Hero => i18n::tr(lang, "background_art"),
-        }
-    }
-
     fn preview_size(self) -> (i32, i32) {
         match self {
             Self::CoverStatic | Self::CoverAnimated => (168, 252),
@@ -231,20 +222,40 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     let toolbar = adw::ToolbarView::builder().build();
     toolbar.add_top_bar(&header);
 
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(16)
-        .margin_top(18)
-        .margin_bottom(24)
-        .margin_start(20)
-        .margin_end(20)
+    let tabs = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(2)
+        .build();
+    let stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(180)
+        .vexpand(true)
         .build();
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
         .vexpand(true)
-        .child(&content)
+        .child(&stack)
         .build();
-    toolbar.set_content(Some(&scrolled));
+    scrolled.set_has_frame(false);
+    scrolled.add_css_class("asset-tab-scroll");
+    let panel = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .vexpand(true)
+        .css_classes(["asset-tab-panel"])
+        .build();
+    panel.append(&scrolled);
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(0)
+        .margin_top(16)
+        .margin_bottom(20)
+        .margin_start(20)
+        .margin_end(20)
+        .build();
+    content.append(&tabs);
+    content.append(&panel);
+    toolbar.set_content(Some(&content));
     dialog.set_child(Some(&toolbar));
 
     let (tx, rx) = channel::<Message>();
@@ -256,11 +267,48 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
         tx.clone(),
         scrolled.clone(),
     );
-    content.append(&view.cover_card());
-    content.append(&group_heading(i18n::tr(lang, "big_picture_artwork")));
-    content.append(&view.asset_card(Slot::Logo));
-    content.append(&view.asset_card(Slot::Icon));
-    content.append(&view.asset_card(Slot::Hero));
+    stack.add_named(&view.cover_card(), Some("cover"));
+    stack.add_named(&view.asset_card(Slot::Icon), Some("icon"));
+    stack.add_named(&view.asset_card(Slot::Logo), Some("logo"));
+    stack.add_named(&view.asset_card(Slot::Hero), Some("background"));
+    let tab_specs = [
+        ("cover", i18n::tr(lang, "desktop_cover").to_string()),
+        ("icon", i18n::tr(lang, "square_icon").to_string()),
+        ("logo", i18n::tr(lang, "title_logo").to_string()),
+        ("background", i18n::tr(lang, "background_art").to_string()),
+    ];
+    let tab_buttons: Vec<gtk::ToggleButton> = tab_specs
+        .iter()
+        .map(|(_, label)| {
+            gtk::ToggleButton::builder()
+                .label(label.as_str())
+                .css_classes(["asset-tab"])
+                .build()
+        })
+        .collect();
+    for button in &tab_buttons {
+        tabs.append(button);
+    }
+    let tab_buttons = Rc::new(tab_buttons);
+    for (index, (name, _)) in tab_specs.iter().enumerate() {
+        let buttons = tab_buttons.clone();
+        let stack = stack.clone();
+        let scroller = scrolled.clone();
+        let page = name.to_string();
+        tab_buttons[index].connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+            for (other_index, other) in buttons.iter().enumerate() {
+                if other_index != index {
+                    other.set_active(false);
+                }
+            }
+            stack.set_visible_child_name(&page);
+            scroller.vadjustment().set_value(0.0);
+        });
+    }
+    tab_buttons[0].set_active(true);
     view.connect_actions();
     view.refresh_all();
     view.fill_carousels(&Rc::new(ManagerData::default()));
@@ -297,11 +345,11 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     dialog.present(Some(parent));
     let adjustment = scrolled.vadjustment();
     adjustment.set_value(0.0);
-    let toggle = view.cover.toggle.clone();
+    let first_tab = tab_buttons[0].clone();
     let scrolled_top = scrolled.clone();
     glib::timeout_add_local_once(Duration::from_millis(80), move || {
         scrolled_top.vadjustment().set_value(0.0);
-        toggle.grab_focus();
+        first_tab.grab_focus();
     });
 }
 
@@ -1134,7 +1182,6 @@ struct AssetWidgetsRef<'a> {
 
 fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     let card = card_base();
-    let title = section_title(Slot::CoverStatic.title(lang));
     let toggle = adw::ToggleGroup::new();
     let static_toggle = adw::Toggle::builder()
         .label(i18n::tr(lang, "static"))
@@ -1150,8 +1197,8 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     let head = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(12)
+        .halign(gtk::Align::End)
         .build();
-    head.append(&title);
     head.append(&toggle);
     card.append(&head);
 
@@ -1261,7 +1308,6 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
 
 fn build_asset_card(lang: Lang, slot: Slot) -> AssetWidgets {
     let card = card_base();
-    card.append(&section_title(slot.title(lang)));
     let (preview_box, picture, placeholder) = preview_box(slot.preview_size());
     let label = gtk::Label::builder()
         .label(i18n::tr(lang, "no_asset"))
@@ -1319,25 +1365,6 @@ fn card_base() -> gtk::Box {
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
         .css_classes(["asset-card"])
-        .build()
-}
-
-fn section_title(text: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .label(text)
-        .xalign(0.0)
-        .hexpand(true)
-        .css_classes(["title-4"])
-        .build()
-}
-
-fn group_heading(text: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .label(text)
-        .xalign(0.0)
-        .margin_top(6)
-        .margin_start(4)
-        .css_classes(["heading"])
         .build()
 }
 
