@@ -2558,9 +2558,10 @@ impl Ui {
             "fetching covers and Big Picture assets for {} new game(s)",
             games.len()
         );
-        if let Some(key) = self.state.borrow().settings.sgdb_key() {
-            self.artwork_fetcher.request_batch(games.clone(), &key);
-        }
+        // Steam is keyless, so request the batch even without a SteamGridDB
+        // key; the fetcher skips the keyed provider when the key is empty.
+        let key = self.state.borrow().settings.sgdb_key().unwrap_or_default();
+        self.artwork_fetcher.request_batch(games.clone(), &key);
         self.start_cover_download(games, false, true, false);
     }
 

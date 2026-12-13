@@ -578,7 +578,9 @@ accounts, no logins, no game installation/update management.
   Picture works without any API key) and SteamGridDB fills whatever Steam does
   not publish; square icons stay SteamGridDB-only and fall back to the cover.
   A dedicated worker fetches them and stores them under `data/artwork` with an
-  `index.json` negative cache. Big Picture cards use the shared thumbnail
+  `index.json` negative cache; new imports are queued immediately even without
+  a key, and each type tries the ranked candidates in order so a broken URL
+  falls through to the next artwork. Big Picture cards use the shared thumbnail
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
   are shown until the real icon arrives), and the Home rail only requests
   covers around the viewport even though it lists the whole library.

@@ -9,6 +9,7 @@
 //! downloaded once, cached on disk and described by a small JSON index, so
 //! selecting a game again never touches the network.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -234,20 +235,31 @@ pub fn fetch_artwork(
             return old;
         }
 
-        if paths.hero.is_none()
-            && let Some(asset) = choose_hero(&lists.heroes)
-        {
-            paths.hero = download_asset(&client, asset, &dir, "hero", paths.hero.as_deref());
+        // Try the ranked candidates in order: a broken URL on the best-looking
+        // asset must not leave the slot empty when the next one works.
+        if paths.hero.is_none() {
+            for asset in ranked_by(&lists.heroes, hero_rank) {
+                if let Some(path) = download_asset(&client, asset, &dir, "hero", None) {
+                    paths.hero = Some(path);
+                    break;
+                }
+            }
         }
-        if paths.logo.is_none()
-            && let Some(asset) = choose_logo(&lists.logos)
-        {
-            paths.logo = download_asset(&client, asset, &dir, "logo", paths.logo.as_deref());
+        if paths.logo.is_none() {
+            for asset in ranked_by(&lists.logos, logo_rank) {
+                if let Some(path) = download_asset(&client, asset, &dir, "logo", None) {
+                    paths.logo = Some(path);
+                    break;
+                }
+            }
         }
-        if paths.icon.is_none()
-            && let Some(asset) = choose_icon(&lists.icons)
-        {
-            paths.icon = download_asset(&client, asset, &dir, "icon", paths.icon.as_deref());
+        if paths.icon.is_none() {
+            for asset in ranked_by(&lists.icons, icon_rank) {
+                if let Some(path) = download_asset(&client, asset, &dir, "icon", None) {
+                    paths.icon = Some(path);
+                    break;
+                }
+            }
         }
     }
 
@@ -332,37 +344,47 @@ fn fetch_lists(api_key: &str, source: AssetSource) -> AssetLists {
     }
 }
 
+fn hero_rank(asset: &Asset) -> (u64, u64) {
+    (!asset.style_contains("blurred") as u64, asset.area())
+}
+
+fn logo_rank(asset: &Asset) -> (u64, u64, u64) {
+    let language = match asset.language() {
+        "" | "en" | "eng" => 2u64,
+        _ => 0,
+    };
+    let style = if asset.style_contains("white") {
+        4u64
+    } else if asset.style_contains("official") {
+        3
+    } else if asset.style_contains("custom") {
+        2
+    } else if asset.style_contains("black") {
+        0
+    } else {
+        1
+    };
+    (language, style, asset.area())
+}
+
+fn icon_rank(asset: &Asset) -> (u64, u64) {
+    (asset.style_contains("official") as u64, asset.area())
+}
+
+fn ranked_by<T: Ord, F: Fn(&Asset) -> T>(assets: &[Asset], rank: F) -> Vec<&Asset> {
+    let mut ranked: Vec<&Asset> = assets.iter().collect();
+    ranked.sort_by_key(|asset| Reverse(rank(asset)));
+    ranked
+}
+
+#[cfg(test)]
 fn choose_hero(assets: &[Asset]) -> Option<&Asset> {
-    assets
-        .iter()
-        .max_by_key(|asset| (!asset.style_contains("blurred") as u64, asset.area()))
+    ranked_by(assets, hero_rank).into_iter().next()
 }
 
+#[cfg(test)]
 fn choose_logo(assets: &[Asset]) -> Option<&Asset> {
-    assets.iter().max_by_key(|asset| {
-        let language = match asset.language() {
-            "" | "en" | "eng" => 2u64,
-            _ => 0,
-        };
-        let style = if asset.style_contains("white") {
-            4u64
-        } else if asset.style_contains("official") {
-            3
-        } else if asset.style_contains("custom") {
-            2
-        } else if asset.style_contains("black") {
-            0
-        } else {
-            1
-        };
-        (language, style, asset.area())
-    })
-}
-
-fn choose_icon(assets: &[Asset]) -> Option<&Asset> {
-    assets
-        .iter()
-        .max_by_key(|asset| (asset.style_contains("official") as u64, asset.area()))
+    ranked_by(assets, logo_rank).into_iter().next()
 }
 
 fn download_asset(
@@ -505,6 +527,13 @@ mod tests {
         };
         let heroes = vec![hero(1920, 620, "blurred"), hero(3840, 1240, "alternate")];
         assert_eq!(choose_hero(&heroes).map(|asset| asset.width), Some(3840));
+        assert_eq!(
+            ranked_by(&heroes, hero_rank)
+                .into_iter()
+                .map(|asset| asset.width)
+                .collect::<Vec<_>>(),
+            vec![3840, 1920]
+        );
         let logos = vec![
             Asset {
                 id: 1,

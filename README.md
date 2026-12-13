@@ -153,9 +153,10 @@ path.
   the Home and Detail heroes have a real blurred glass sheet on the left, and
   games without a hero get a muted two-tone gradient instead of a stretched
   cover. The global search overlay includes an on-screen keyboard and restores
-  the exact previous result and scroll position when you go back. Heroes, logos
-  and square icons are downloaded on demand, cached under `data/artwork`, and
-  never block the UI thread.
+  the exact previous result and scroll position when you go back. New imports
+  pre-fetch their default hero, logo and icon in the background (Steam needs no
+  key, SteamGridDB fills the rest), and every asset is also cached on demand
+  under `data/artwork` without blocking the UI thread.
 - **Windows components.** The AppImage ships winetricks. On the first launch
   of a local Windows game it installs the components chosen in
   **Preferences → Windows components** into that game's WINEPREFIX, so the

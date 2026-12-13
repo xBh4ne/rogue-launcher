@@ -2436,9 +2436,9 @@ impl BigPicture {
         if paths.hero.is_some() && paths.logo.is_some() && paths.icon.is_some() {
             return;
         }
-        let Some(key) = key else {
-            return;
-        };
+        // Steam is keyless: keep fetching even when no SteamGridDB key is
+        // configured, so a newly imported game still gets its hero and logo.
+        let key = key.unwrap_or_default();
         if !self
             .artwork_requested
             .borrow_mut()
