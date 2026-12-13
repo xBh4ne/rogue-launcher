@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
@@ -40,6 +40,12 @@ enum Slot {
     Logo,
     Icon,
     Hero,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoverSource {
+    Online,
+    Local,
 }
 
 /// One animation size for every cover preview in the manager. A single size
@@ -143,6 +149,7 @@ enum Message {
     Applied {
         slot: Slot,
         result: Result<Applied, String>,
+        local: bool,
     },
 }
 
@@ -166,7 +173,10 @@ struct CoverWidgets {
     preference: adw::ComboRow,
     custom: gtk::Button,
     remove: gtk::Button,
+    source_switch: adw::ToggleGroup,
+    cache_clear: gtk::Button,
     selected: Cell<GridType>,
+    source: Cell<CoverSource>,
 }
 
 struct AssetWidgets {
@@ -323,7 +333,7 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
         });
     }
     view.refresh_all();
-    view.fill_grids(&Rc::new(ManagerData::default()));
+    view.fill_grids(None);
     let configs = ui.state.borrow().settings.providers.clone();
     spawn_load(game, configs, tx);
 
@@ -530,6 +540,30 @@ impl View {
                 this.apply_custom(Slot::CoverStatic, path);
             });
         });
+        let this = self.clone();
+        self.cover
+            .source_switch
+            .connect_active_name_notify(move |group| {
+                let Some(name) = group.active_name() else {
+                    return;
+                };
+                let source = if name.as_str() == "local" {
+                    CoverSource::Local
+                } else {
+                    CoverSource::Online
+                };
+                if this.cover.source.get() == source {
+                    return;
+                }
+                this.cover.source.set(source);
+                this.update_cover_source_ui();
+                this.refresh_cover_grid();
+                this.scroller.vadjustment().set_value(0.0);
+            });
+        let this = self.clone();
+        self.cover
+            .cache_clear
+            .connect_clicked(move |_| this.confirm_clear_local_covers());
 
         // Asset actions.
         for (slot, widgets) in [
@@ -577,11 +611,22 @@ impl View {
                     );
                 }
             }
-            Message::Applied { slot, result } => match result {
+            Message::Applied {
+                slot,
+                result,
+                local,
+            } => match result {
                 Ok(Applied::Cover(path)) => {
+                    if local {
+                        self.cover.source.set(CoverSource::Local);
+                        self.cover.source_switch.set_active_name(Some("local"));
+                    }
                     self.register_cover(path);
+                    self.set_slot_status(slot, "");
                     self.refresh_cover_cards();
-                    self.set_slot_status(cover_slot(self.cover.selected.get()), "");
+                    if local && self.cover.selected.get() == GridType::Static {
+                        self.fill_local_covers();
+                    }
                 }
                 Ok(Applied::Asset(paths)) => {
                     self.ui.apply_artwork_paths(&self.game_id, paths);
@@ -603,26 +648,40 @@ impl View {
     fn rebuild_grids(self: &Rc<Self>, data: &Rc<ManagerData>) {
         let adjustment = self.scroller.vadjustment();
         let value = adjustment.value();
-        self.fill_grids(data);
+        self.fill_grids(Some(data));
         glib::timeout_add_local_once(Duration::from_millis(50), move || {
             adjustment.set_value(value);
         });
     }
 
-    fn fill_grids(self: &Rc<Self>, data: &Rc<ManagerData>) {
+    fn fill_grids(self: &Rc<Self>, data: Option<&ManagerData>) {
         for slot in [Slot::Logo, Slot::Icon, Slot::Hero] {
             self.fill_slot(slot, data);
         }
         self.fill_slot(cover_slot(self.cover.selected.get()), data);
     }
 
-    fn fill_slot(self: &Rc<Self>, slot: Slot, data: &Rc<ManagerData>) {
+    fn fill_slot(self: &Rc<Self>, slot: Slot, data: Option<&ManagerData>) {
+        if slot == Slot::CoverStatic && self.cover.source.get() == CoverSource::Local {
+            self.fill_local_covers();
+            return;
+        }
         let Some(widgets) = self.widgets(slot) else {
             return;
         };
         self.ui
             .stop_preview_animations_with_prefix(&format!("asset-preview:{}:", slot.key()));
+        self.previews
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with("cover-local:"));
         widgets.clear();
+        let Some(data) = data else {
+            widgets
+                .status
+                .set_label(i18n::tr(self.lang, "asset_loading"));
+            self.request_fit();
+            return;
+        };
         let candidates = data.for_slot(slot);
         widgets.status.set_label(if candidates.is_empty() {
             i18n::tr(self.lang, "asset_no_results")
@@ -657,6 +716,26 @@ impl View {
     }
 
     fn build_candidate(self: &Rc<Self>, slot: Slot, candidate: &Candidate) {
+        let tooltip = if candidate.detail.is_empty() {
+            candidate.provider.clone()
+        } else {
+            format!("{} · {}", candidate.provider, candidate.detail)
+        };
+        let button = self.build_tile(slot, candidate.key.clone(), &candidate.provider, tooltip);
+        let this = self.clone();
+        let candidate = candidate.clone();
+        button.connect_clicked(move |_| {
+            this.apply_candidate(slot, candidate.clone());
+        });
+    }
+
+    fn build_tile(
+        self: &Rc<Self>,
+        slot: Slot,
+        key: String,
+        label: &str,
+        tooltip: String,
+    ) -> gtk::Button {
         let grid = self.grid(slot).expect("asset manager slot has a grid");
         let wide = slot == Slot::Hero;
         let (w, h) = slot.thumb_size();
@@ -680,9 +759,7 @@ impl View {
         } else {
             overlay.upcast()
         };
-        self.previews
-            .borrow_mut()
-            .insert(candidate.key.clone(), picture.clone());
+        self.previews.borrow_mut().insert(key, picture);
         let button = gtk::Button::builder()
             .child(&media)
             .hexpand(wide)
@@ -693,11 +770,7 @@ impl View {
             })
             .css_classes(["flat", "asset-tile"])
             .can_focus(false)
-            .tooltip_text(if candidate.detail.is_empty() {
-                candidate.provider.clone()
-            } else {
-                format!("{} · {}", candidate.provider, candidate.detail)
-            })
+            .tooltip_text(tooltip)
             .build();
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -710,18 +783,14 @@ impl View {
             .build();
         card.append(&button);
         let label = gtk::Label::builder()
-            .label(&candidate.provider)
+            .label(label)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .xalign(0.0)
             .css_classes(["caption", "dim-label"])
             .build();
         card.append(&label);
         grid.insert(&card, -1);
-        let this = self.clone();
-        let candidate = candidate.clone();
-        button.connect_clicked(move |_| {
-            this.apply_candidate(slot, candidate.clone());
-        });
+        button
     }
 
     fn widgets(&self, slot: Slot) -> Option<GridWidgets> {
@@ -761,7 +830,11 @@ impl View {
                     apply_asset_bytes(&dirs, &game, slot, bytes).map(Applied::Asset)
                 }
             });
-            let _ = tx.send(Message::Applied { slot, result });
+            let _ = tx.send(Message::Applied {
+                slot,
+                result,
+                local: false,
+            });
         });
     }
 
@@ -777,13 +850,29 @@ impl View {
                 .map_err(|error| error.to_string())
                 .and_then(|bytes| {
                     if slot.is_cover() {
-                        apply_cover_bytes(&dirs, &game, slot.grid_type(), "file", bytes)
-                            .map(Applied::Cover)
+                        let cropped = crop_bytes(&bytes, 2.0 / 3.0)?;
+                        if let Err(error) = covers::store_custom_cover(&dirs, &game.id, &cropped) {
+                            tracing::warn!("custom cover cache: {error}");
+                        }
+                        covers::save_cover(
+                            &dirs.covers_dir(),
+                            &game.id,
+                            GridType::Static,
+                            "local-cache",
+                            "image/png",
+                            &cropped,
+                        )
+                        .map_err(|error| error.to_string())
+                        .map(Applied::Cover)
                     } else {
                         apply_asset_bytes(&dirs, &game, slot, bytes).map(Applied::Asset)
                     }
                 });
-            let _ = tx.send(Message::Applied { slot, result });
+            let _ = tx.send(Message::Applied {
+                slot,
+                result,
+                local: true,
+            });
         });
     }
 
@@ -872,10 +961,129 @@ impl View {
         self.ui
             .stop_preview_animations_with_prefix(&format!("asset-preview:{}:", previous.key()));
         self.update_cover_selection();
-        if let Some(data) = self.data.borrow().clone() {
-            self.fill_slot(cover_slot(kind), &data);
-        }
+        self.refresh_cover_grid();
         self.scroller.vadjustment().set_value(0.0);
+    }
+
+    fn refresh_cover_grid(self: &Rc<Self>) {
+        let data = self.data.borrow().clone();
+        self.fill_slot(cover_slot(self.cover.selected.get()), data.as_deref());
+    }
+
+    fn update_cover_source_ui(&self) {
+        let static_selected = self.cover.selected.get() == GridType::Static;
+        let local = static_selected && self.cover.source.get() == CoverSource::Local;
+        let wanted = match self.cover.source.get() {
+            CoverSource::Online => "online",
+            CoverSource::Local => "local",
+        };
+        if self.cover.source_switch.active_name().as_deref() != Some(wanted) {
+            self.cover.source_switch.set_active_name(Some(wanted));
+        }
+        self.cover.source_switch.set_visible(static_selected);
+        self.cover.cache_clear.set_visible(local);
+        self.cover
+            .cache_clear
+            .set_sensitive(local && !covers::custom_covers(&self.dirs, &self.game_id).is_empty());
+    }
+
+    fn fill_local_covers(self: &Rc<Self>) {
+        let Some(widgets) = self.widgets(Slot::CoverStatic) else {
+            return;
+        };
+        self.ui
+            .stop_preview_animations_with_prefix("asset-preview:cover-local:");
+        self.previews
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with("cover-local:"));
+        widgets.clear();
+        let paths = covers::custom_covers(&self.dirs, &self.game_id);
+        widgets.status.set_label(if paths.is_empty() {
+            i18n::tr(self.lang, "no_local_covers")
+        } else {
+            ""
+        });
+        self.cover.cache_clear.set_sensitive(!paths.is_empty());
+        if !paths.is_empty() {
+            let (width, height) = Slot::CoverStatic.thumb_size();
+            let mut previews = Vec::new();
+            for path in paths {
+                let key = local_cover_key(&path);
+                let label = i18n::tr(self.lang, "local_single");
+                let button = self.build_tile(Slot::CoverStatic, key.clone(), label, label.into());
+                let this = self.clone();
+                let click_path = path.clone();
+                button.connect_clicked(move |_| this.apply_local_cover(click_path.clone()));
+                previews.push((key, path));
+            }
+            spawn_local_previews(
+                self.dirs.clone(),
+                previews,
+                width as u32,
+                height as u32,
+                self.tx.clone(),
+            );
+        }
+        self.request_fit();
+    }
+
+    fn confirm_clear_local_covers(self: &Rc<Self>) {
+        if covers::custom_covers(&self.dirs, &self.game_id).is_empty() {
+            return;
+        }
+        let Some(parent) = self.dialog.upgrade() else {
+            return;
+        };
+        let alert = adw::AlertDialog::builder()
+            .heading(i18n::tr(self.lang, "clear_local_cache_title"))
+            .body(i18n::tr(self.lang, "clear_local_cache_body"))
+            .default_response("cancel")
+            .close_response("cancel")
+            .build();
+        alert.add_responses(&[
+            ("cancel", i18n::tr(self.lang, "cancel")),
+            ("clear", i18n::tr(self.lang, "clear_local_cache_action")),
+        ]);
+        alert.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
+        let this = self.clone();
+        alert.connect_response(None, move |_, response| {
+            if response != "clear" {
+                return;
+            }
+            covers::clear_custom_covers(&this.dirs, &this.game_id);
+            this.fill_local_covers();
+        });
+        alert.present(Some(&parent));
+    }
+
+    fn apply_local_cover(self: &Rc<Self>, path: PathBuf) {
+        let Some(game) = self.game() else {
+            return;
+        };
+        self.set_slot_status(Slot::CoverStatic, i18n::tr(self.lang, "asset_applying"));
+        let tx = self.tx.clone();
+        let dirs = self.dirs.clone();
+        std::thread::spawn(move || {
+            let result = std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| {
+                    covers::save_cover(
+                        &dirs.covers_dir(),
+                        &game.id,
+                        GridType::Static,
+                        "local-cache",
+                        "image/png",
+                        &bytes,
+                    )
+                    .map_err(|error| error.to_string())
+                    .map(Applied::Cover)
+                });
+            let _ = tx.send(Message::Applied {
+                slot: Slot::CoverStatic,
+                result,
+                local: false,
+            });
+        });
     }
 
     fn update_cover_selection(&self) {
@@ -925,6 +1133,7 @@ impl View {
         }
         self.cover.remove.set_sensitive(path.is_some());
         self.cover.custom.set_visible(kind == GridType::Static);
+        self.update_cover_source_ui();
     }
 
     fn refresh_editor_cover_row(&self) {
@@ -1204,9 +1413,38 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     top.append(&settings);
     card.append(&top);
 
+    let source_switch = adw::ToggleGroup::new();
+    let online = adw::Toggle::builder()
+        .label(i18n::tr(lang, "online"))
+        .name("online")
+        .build();
+    let local = adw::Toggle::builder()
+        .label(i18n::tr(lang, "local_covers"))
+        .name("local")
+        .build();
+    source_switch.add(online);
+    source_switch.add(local);
+    source_switch.set_active_name(Some("online"));
+    let cache_clear = gtk::Button::builder()
+        .icon_name("user-trash-symbolic")
+        .tooltip_text(i18n::tr(lang, "clear_local_cache"))
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "asset-cache-clear"])
+        .sensitive(false)
+        .build();
+    let heading = available_heading(lang);
+    heading.set_hexpand(true);
+    heading.set_valign(gtk::Align::Center);
+    let source_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    source_row.append(&heading);
+    source_row.append(&source_switch);
+    source_row.append(&cache_clear);
     let grid = grid_box(7);
     let status = grid_status(lang);
-    card.append(&available_heading(lang));
+    card.append(&source_row);
     card.append(&grid);
     card.append(&status);
     CoverWidgets {
@@ -1224,7 +1462,10 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         preference,
         custom,
         remove,
+        source_switch,
+        cache_clear,
         selected: Cell::new(GridType::Static),
+        source: Cell::new(CoverSource::Online),
     }
 }
 
@@ -1790,6 +2031,28 @@ fn grid_thumb(grid: &launcherx_core::sgdb::Grid) -> String {
 fn dedupe(candidates: &mut Vec<Candidate>) {
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|candidate| seen.insert(candidate.url.clone()));
+}
+
+fn local_cover_key(path: &Path) -> String {
+    format!("cover-local:{}", path.display())
+}
+
+fn spawn_local_previews(
+    dirs: launcherx_core::paths::AppDirs,
+    previews: Vec<(String, PathBuf)>,
+    width: u32,
+    height: u32,
+    tx: Sender<Message>,
+) {
+    std::thread::spawn(move || {
+        for (key, path) in previews {
+            if let Some(thumb) =
+                thumbs::ensure_thumbnail(&dirs.cover_thumbs_dir(), &path, width, height)
+            {
+                let _ = tx.send(Message::Preview { key, path: thumb });
+            }
+        }
+    });
 }
 
 fn spawn_previews(

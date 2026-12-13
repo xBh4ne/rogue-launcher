@@ -417,6 +417,25 @@ preferencespage > scrolledwindow > viewport > clamp > box {
   opacity: 1;
 }
 
+.asset-cache-clear {
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 8px;
+  color: alpha(@error_color, 0.85);
+}
+
+.asset-cache-clear:hover {
+  background-color: alpha(@error_color, 0.14);
+}
+
+.asset-cache-clear:active {
+  background-color: alpha(@error_color, 0.22);
+}
+
+.asset-cache-clear:disabled {
+  color: alpha(@window_fg_color, 0.35);
+}
+
 .asset-grid > flowboxchild {
   padding: 0;
 }

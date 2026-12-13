@@ -318,9 +318,13 @@ accounts, no logins, no game installation/update management.
   is no separate static/animated switch. Picking art only sets that kind and
   never changes the display preference, which moves only when the combo is used
   (or follows the global setting on Default). Custom files are static covers
-  only and replace the static current cover. Removing an asset deletes only the
-  selected kind; when neither cover remains, the manual source entry and
-  `game.cover` are cleared too. Grid previews animate through the shared frame
+  only and replace the static current cover. A per-game cache under
+  `data/custom-covers/<game slug>` remembers every uploaded image; with the
+  static cover selected, a small Online/Local switch changes the grid between
+  the providers and that cache, and its trash action clears the cache without
+  removing the applied cover. Removing an asset deletes only the selected
+  kind; when neither cover remains, the manual source entry and `game.cover`
+  are cleared too. Grid previews animate through the shared frame
   worker, including both current covers, with at most two decodes queued at a
   time in `cache/animations/preview` (one 168×252 size so the grid cache is
   never pruned by the manager). Applying a cover rewrites only the selected

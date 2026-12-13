@@ -516,6 +516,34 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Choose from file…",
             It => "Scegli da file…",
         },
+        "online" => match lang {
+            En => "Online",
+            It => "Online",
+        },
+        "local_covers" => match lang {
+            En => "Local",
+            It => "Locali",
+        },
+        "no_local_covers" => match lang {
+            En => "No local images yet",
+            It => "Nessuna immagine locale",
+        },
+        "clear_local_cache" => match lang {
+            En => "Clear local cover cache",
+            It => "Svuota la cache delle copertine locali",
+        },
+        "clear_local_cache_title" => match lang {
+            En => "Clear local cover cache?",
+            It => "Svuotare la cache delle copertine locali?",
+        },
+        "clear_local_cache_body" => match lang {
+            En => "Delete the cached local images? Applied covers stay.",
+            It => "Eliminare le immagini locali dalla cache? Le copertine applicate restano.",
+        },
+        "clear_local_cache_action" => match lang {
+            En => "Clear",
+            It => "Svuota",
+        },
         "no_asset" => match lang {
             En => "Not set",
             It => "Non impostata",

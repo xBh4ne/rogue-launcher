@@ -249,6 +249,68 @@ pub fn cache_thumbnail(dirs: &AppDirs, url: &str) -> Result<PathBuf, CoverError>
     Ok(path)
 }
 
+/// Per-game directory remembering every custom cover the user uploaded.
+///
+/// The files are normalized 2:3 PNGs and are not the applied cover: deleting
+/// the cache never removes the cover currently shown by the library.
+pub fn custom_covers_dir(dirs: &AppDirs, game_id: &str) -> PathBuf {
+    dirs.data_dir.join("custom-covers").join(slugify(game_id))
+}
+
+/// Adds a normalized custom cover to the per-game cache.
+pub fn store_custom_cover(
+    dirs: &AppDirs,
+    game_id: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, CoverError> {
+    if bytes.is_empty() {
+        return Err(CoverError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "empty custom cover",
+        )));
+    }
+    let dir = custom_covers_dir(dirs, game_id);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.png", crate::util::fnv1a_bytes(bytes)));
+    write_atomic(&path, bytes, false)?;
+    Ok(path)
+}
+
+/// Lists the cached custom covers of a game, newest first.
+pub fn custom_covers(dirs: &AppDirs, game_id: &str) -> Vec<PathBuf> {
+    let dir = custom_covers_dir(dirs, game_id);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let is_image = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    ["png", "jpg", "jpeg", "webp", "avif", "gif"].contains(&extension)
+                });
+            if !path.is_file() || !is_image {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    paths.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+    paths.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Deletes every cached custom cover of one game.
+pub fn clear_custom_covers(dirs: &AppDirs, game_id: &str) {
+    let _ = fs::remove_dir_all(custom_covers_dir(dirs, game_id));
+}
+
 /// Deletes every stored cover of a game, static and animated.
 ///
 /// Used by a full refresh when no enabled provider finds a cover any more, for
@@ -403,6 +465,28 @@ mod tests {
             "game-1-static.jpg"
         );
         assert_eq!(fs::read(&path).unwrap(), b"bytes");
+    }
+
+    #[test]
+    fn custom_cover_cache_is_per_game_and_deduplicates() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::paths::AppDirs::from_root(root.path());
+        let first = store_custom_cover(&dirs, "local:one", b"first").unwrap();
+        let second = store_custom_cover(&dirs, "local:one", b"second").unwrap();
+        let again = store_custom_cover(&dirs, "local:one", b"first").unwrap();
+        let other = store_custom_cover(&dirs, "local:two", b"first").unwrap();
+        assert_eq!(first, again);
+        assert!(first.is_file() && second.is_file() && other.is_file());
+
+        let mut list = custom_covers(&dirs, "local:one");
+        list.sort();
+        let mut expected = vec![first.clone(), second];
+        expected.sort();
+        assert_eq!(list, expected);
+
+        clear_custom_covers(&dirs, "local:one");
+        assert!(custom_covers(&dirs, "local:one").is_empty());
+        assert!(other.is_file());
     }
 
     #[test]

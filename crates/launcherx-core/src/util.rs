@@ -15,8 +15,13 @@ pub fn now_unix() -> i64 {
 /// Used for game ids and cache file names. Unlike `DefaultHasher` the output
 /// never changes between builds, which keeps library ids stable.
 pub fn fnv1a_hex(value: &str) -> String {
+    fnv1a_bytes(value.as_bytes())
+}
+
+/// Byte-wise variant used to name cached uploads by their content.
+pub fn fnv1a_bytes(value: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in value.as_bytes() {
+    for byte in value {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
