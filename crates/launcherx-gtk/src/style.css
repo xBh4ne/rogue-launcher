@@ -417,23 +417,24 @@ preferencespage > scrolledwindow > viewport > clamp > box {
   opacity: 1;
 }
 
-.asset-cache-clear {
-  min-width: 32px;
-  min-height: 32px;
-  border-radius: 8px;
-  color: alpha(@error_color, 0.85);
+.asset-tile-delete {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  margin: 5px;
+  border: none;
+  border-radius: 999px;
+  background-color: alpha(black, 0.62);
+  color: white;
+  box-shadow: 0 1px 3px alpha(black, 0.35);
 }
 
-.asset-cache-clear:hover {
-  background-color: alpha(@error_color, 0.14);
+.asset-tile-delete:hover {
+  background-color: alpha(@error_color, 0.9);
 }
 
-.asset-cache-clear:active {
-  background-color: alpha(@error_color, 0.22);
-}
-
-.asset-cache-clear:disabled {
-  color: alpha(@window_fg_color, 0.35);
+.asset-tile-delete:active {
+  background-color: @error_color;
 }
 
 .asset-grid > flowboxchild {

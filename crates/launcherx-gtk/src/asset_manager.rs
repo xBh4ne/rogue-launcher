@@ -174,7 +174,6 @@ struct CoverWidgets {
     custom: gtk::Button,
     remove: gtk::Button,
     source_switch: adw::ToggleGroup,
-    cache_clear: gtk::Button,
     selected: Cell<GridType>,
     source: Cell<CoverSource>,
 }
@@ -560,11 +559,6 @@ impl View {
                 this.refresh_cover_grid();
                 this.scroller.vadjustment().set_value(0.0);
             });
-        let this = self.clone();
-        self.cover
-            .cache_clear
-            .connect_clicked(move |_| this.confirm_clear_local_covers());
-
         // Asset actions.
         for (slot, widgets) in [
             (Slot::Logo, &self.logo),
@@ -721,7 +715,13 @@ impl View {
         } else {
             format!("{} · {}", candidate.provider, candidate.detail)
         };
-        let button = self.build_tile(slot, candidate.key.clone(), &candidate.provider, tooltip);
+        let button = self.build_tile(
+            slot,
+            candidate.key.clone(),
+            &candidate.provider,
+            tooltip,
+            None,
+        );
         let this = self.clone();
         let candidate = candidate.clone();
         button.connect_clicked(move |_| {
@@ -735,6 +735,7 @@ impl View {
         key: String,
         label: &str,
         tooltip: String,
+        delete: Option<gtk::Button>,
     ) -> gtk::Button {
         let grid = self.grid(slot).expect("asset manager slot has a grid");
         let wide = slot == Slot::Hero;
@@ -781,7 +782,15 @@ impl View {
                 gtk::Align::Start
             })
             .build();
-        card.append(&button);
+        let content: gtk::Widget = if let Some(delete) = delete {
+            let overlay = gtk::Overlay::new();
+            overlay.set_child(Some(&button));
+            overlay.add_overlay(&delete);
+            overlay.upcast()
+        } else {
+            button.clone().upcast()
+        };
+        card.append(&content);
         let label = gtk::Label::builder()
             .label(label)
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -972,7 +981,6 @@ impl View {
 
     fn update_cover_source_ui(&self) {
         let static_selected = self.cover.selected.get() == GridType::Static;
-        let local = static_selected && self.cover.source.get() == CoverSource::Local;
         let wanted = match self.cover.source.get() {
             CoverSource::Online => "online",
             CoverSource::Local => "local",
@@ -981,10 +989,6 @@ impl View {
             self.cover.source_switch.set_active_name(Some(wanted));
         }
         self.cover.source_switch.set_visible(static_selected);
-        self.cover.cache_clear.set_visible(local);
-        self.cover
-            .cache_clear
-            .set_sensitive(local && !covers::custom_covers(&self.dirs, &self.game_id).is_empty());
     }
 
     fn fill_local_covers(self: &Rc<Self>) {
@@ -1003,14 +1007,32 @@ impl View {
         } else {
             ""
         });
-        self.cover.cache_clear.set_sensitive(!paths.is_empty());
         if !paths.is_empty() {
             let (width, height) = Slot::CoverStatic.thumb_size();
             let mut previews = Vec::new();
             for path in paths {
                 let key = local_cover_key(&path);
                 let label = i18n::tr(self.lang, "local_single");
-                let button = self.build_tile(Slot::CoverStatic, key.clone(), label, label.into());
+                let delete_icon = gtk::Image::from_icon_name("window-close-symbolic");
+                delete_icon.set_pixel_size(11);
+                let delete = gtk::Button::builder()
+                    .child(&delete_icon)
+                    .tooltip_text(i18n::tr(self.lang, "remove_local_cover"))
+                    .css_classes(["flat", "asset-tile-delete"])
+                    .halign(gtk::Align::End)
+                    .valign(gtk::Align::Start)
+                    .can_focus(false)
+                    .build();
+                let this = self.clone();
+                let delete_path = path.clone();
+                delete.connect_clicked(move |_| this.remove_local_cover(delete_path.clone()));
+                let button = self.build_tile(
+                    Slot::CoverStatic,
+                    key.clone(),
+                    label,
+                    label.into(),
+                    Some(delete),
+                );
                 let this = self.clone();
                 let click_path = path.clone();
                 button.connect_clicked(move |_| this.apply_local_cover(click_path.clone()));
@@ -1027,33 +1049,10 @@ impl View {
         self.request_fit();
     }
 
-    fn confirm_clear_local_covers(self: &Rc<Self>) {
-        if covers::custom_covers(&self.dirs, &self.game_id).is_empty() {
-            return;
+    fn remove_local_cover(self: &Rc<Self>, path: PathBuf) {
+        if covers::remove_custom_cover(&self.dirs, &self.game_id, &path) {
+            self.fill_local_covers();
         }
-        let Some(parent) = self.dialog.upgrade() else {
-            return;
-        };
-        let alert = adw::AlertDialog::builder()
-            .heading(i18n::tr(self.lang, "clear_local_cache_title"))
-            .body(i18n::tr(self.lang, "clear_local_cache_body"))
-            .default_response("cancel")
-            .close_response("cancel")
-            .build();
-        alert.add_responses(&[
-            ("cancel", i18n::tr(self.lang, "cancel")),
-            ("clear", i18n::tr(self.lang, "clear_local_cache_action")),
-        ]);
-        alert.set_response_appearance("clear", adw::ResponseAppearance::Destructive);
-        let this = self.clone();
-        alert.connect_response(None, move |_, response| {
-            if response != "clear" {
-                return;
-            }
-            covers::clear_custom_covers(&this.dirs, &this.game_id);
-            this.fill_local_covers();
-        });
-        alert.present(Some(&parent));
     }
 
     fn apply_local_cover(self: &Rc<Self>, path: PathBuf) {
@@ -1425,13 +1424,6 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     source_switch.add(online);
     source_switch.add(local);
     source_switch.set_active_name(Some("online"));
-    let cache_clear = gtk::Button::builder()
-        .icon_name("user-trash-symbolic")
-        .tooltip_text(i18n::tr(lang, "clear_local_cache"))
-        .valign(gtk::Align::Center)
-        .css_classes(["flat", "asset-cache-clear"])
-        .sensitive(false)
-        .build();
     let heading = available_heading(lang);
     heading.set_hexpand(true);
     heading.set_valign(gtk::Align::Center);
@@ -1441,7 +1433,6 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         .build();
     source_row.append(&heading);
     source_row.append(&source_switch);
-    source_row.append(&cache_clear);
     let grid = grid_box(7);
     let status = grid_status(lang);
     card.append(&source_row);
@@ -1463,7 +1454,6 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         custom,
         remove,
         source_switch,
-        cache_clear,
         selected: Cell::new(GridType::Static),
         source: Cell::new(CoverSource::Online),
     }

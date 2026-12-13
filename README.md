@@ -129,8 +129,9 @@ path.
   remove acts on the selected kind, and the per-game
   **Default / Static / Animated** desktop preference stays its own control.
   With the static cover selected, the grid can switch between **Online**
-  providers and the **Local** images remembered for that game; the trash
-  button clears the remembered uploads while the applied cover stays.
+  providers and the **Local** images remembered for that game; each local
+  image has its own small remove button, and deleting it leaves the applied
+  cover untouched.
   Choosing art never changes the display preference. Applying art updates only
   that current card, so the dialog stays responsive. The Icon, Title and
   Background sections manage the Big Picture square icon, logo and hero with

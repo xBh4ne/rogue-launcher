@@ -306,9 +306,17 @@ pub fn custom_covers(dirs: &AppDirs, game_id: &str) -> Vec<PathBuf> {
     paths.into_iter().map(|(_, path)| path).collect()
 }
 
-/// Deletes every cached custom cover of one game.
-pub fn clear_custom_covers(dirs: &AppDirs, game_id: &str) {
-    let _ = fs::remove_dir_all(custom_covers_dir(dirs, game_id));
+/// Deletes one cached custom cover, refusing paths outside the game's cache.
+pub fn remove_custom_cover(dirs: &AppDirs, game_id: &str, path: &Path) -> bool {
+    let dir = custom_covers_dir(dirs, game_id);
+    if path.parent() != Some(dir.as_path()) || !path.is_file() {
+        return false;
+    }
+    if fs::remove_file(path).is_err() {
+        return false;
+    }
+    let _ = fs::remove_dir(&dir);
+    true
 }
 
 /// Deletes every stored cover of a game, static and animated.
@@ -480,13 +488,17 @@ mod tests {
 
         let mut list = custom_covers(&dirs, "local:one");
         list.sort();
-        let mut expected = vec![first.clone(), second];
+        let mut expected = vec![first.clone(), second.clone()];
         expected.sort();
         assert_eq!(list, expected);
 
-        clear_custom_covers(&dirs, "local:one");
-        assert!(custom_covers(&dirs, "local:one").is_empty());
+        assert!(remove_custom_cover(&dirs, "local:one", &first));
+        assert!(!first.exists());
+        assert!(second.is_file());
+        assert!(!remove_custom_cover(&dirs, "local:one", &other));
         assert!(other.is_file());
+        assert!(remove_custom_cover(&dirs, "local:one", &second));
+        assert!(custom_covers(&dirs, "local:one").is_empty());
     }
 
     #[test]

@@ -321,8 +321,9 @@ accounts, no logins, no game installation/update management.
   only and replace the static current cover. A per-game cache under
   `data/custom-covers/<game slug>` remembers every uploaded image; with the
   static cover selected, a small Online/Local switch changes the grid between
-  the providers and that cache, and its trash action clears the cache without
-  removing the applied cover. Removing an asset deletes only the selected
+  the providers and that cache. Each local tile has its own small X button that
+  deletes only that cached image; the applied cover is a separate copy and
+  stays. Removing an asset deletes only the selected
   kind; when neither cover remains, the manual source entry and `game.cover`
   are cleared too. Grid previews animate through the shared frame
   worker, including both current covers, with at most two decodes queued at a
