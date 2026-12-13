@@ -131,8 +131,10 @@ path.
   Choosing art never changes the display preference. Applying art updates only
   that current card, so the dialog stays responsive. The Icon, Title and
   Background sections manage the Big Picture square icon, logo and hero with
-  their own grids. Big Picture itself never edits covers and always uses static
-  artwork.
+  their own grids; Background heroes fill two full-width columns. The dialog
+  grows with the active section and only scrolls when its content exceeds the
+  available height. Big Picture itself never edits covers and always uses
+  static artwork.
 - **Desktop grid.** Covers use a desktop-only **Small / Medium / Large** preset
   as their base width; the number of columns
   follows the window width and the tiles stretch so every row ends flush. Tiles

@@ -327,9 +327,11 @@ accounts, no logins, no game installation/update management.
   current cover card; the library save is debounced and the cover-source write
   happens on a worker, so the dialog stays responsive. The Icon, Title and
   Background sections show one current asset with its settings above a wrapping
-  provider grid. Source priority is edited by dragging the handle (or the
-  arrow buttons) in Preferences; rows are always rebuilt from a single state so
-  reordering cannot duplicate providers.
+  provider grid. The sheet height follows the active section and only scrolls
+  once it reaches its cap; Hero cards use two full-width columns. Source
+  priority is edited by dragging the handle (or the arrow buttons) in
+  Preferences; rows are always rebuilt from a single state so reordering cannot
+  duplicate providers.
 - Animated vs static covers are chosen with a switch in global Preferences and
   per game with a Default/Static/Animated preference; Big Picture only ever
   uses the static cover and exposes no cover editing. The desktop resolves the

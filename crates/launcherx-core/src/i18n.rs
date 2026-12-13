@@ -496,6 +496,18 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Available animated covers",
             It => "Copertine animate disponibili",
         },
+        "current_file" => match lang {
+            En => "Current file",
+            It => "File corrente",
+        },
+        "static_cover" => match lang {
+            En => "Static cover",
+            It => "Copertina statica",
+        },
+        "animated_cover" => match lang {
+            En => "Animated cover",
+            It => "Copertina animata",
+        },
         "use_global_setting" => match lang {
             En => "Use global setting",
             It => "Usa impostazione globale",

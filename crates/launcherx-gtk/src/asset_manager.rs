@@ -47,6 +47,9 @@ enum Slot {
 /// evicting the current preview when a grid tile decodes.
 const PREVIEW_ANIM_SIZE: (i32, i32) = (168, 252);
 
+/// Tallest the manager's scrolling page may become before it scrolls.
+const MANAGER_MAX_CONTENT_HEIGHT: i32 = 760;
+
 impl Slot {
     fn is_cover(self) -> bool {
         matches!(self, Self::CoverStatic | Self::CoverAnimated)
@@ -74,7 +77,7 @@ impl Slot {
             Self::CoverStatic | Self::CoverAnimated => (168, 252),
             Self::Logo => (280, 105),
             Self::Icon => (140, 140),
-            Self::Hero => (400, 225),
+            Self::Hero => (430, 242),
         }
     }
 
@@ -83,7 +86,7 @@ impl Slot {
             Self::CoverStatic | Self::CoverAnimated => (112, 168),
             Self::Logo => (200, 75),
             Self::Icon => (96, 96),
-            Self::Hero => (300, 169),
+            Self::Hero => (430, 242),
         }
     }
 }
@@ -156,6 +159,7 @@ struct CoverWidgets {
     static_placeholder: gtk::Image,
     animated_picture: gtk::Picture,
     animated_placeholder: gtk::Image,
+    settings_title: gtk::Label,
     selected_label: gtk::Label,
     grid_heading: gtk::Label,
     grid: gtk::FlowBox,
@@ -176,6 +180,13 @@ struct AssetWidgets {
     remove: gtk::Button,
 }
 
+struct ManagerShell {
+    scroller: gtk::ScrolledWindow,
+    toolbar: adw::ToolbarView,
+    stack: gtk::Stack,
+    dialog: glib::WeakRef<adw::Dialog>,
+}
+
 struct View {
     ui: Rc<Ui>,
     game_id: String,
@@ -183,6 +194,10 @@ struct View {
     lang: Lang,
     tx: Sender<Message>,
     scroller: gtk::ScrolledWindow,
+    toolbar: adw::ToolbarView,
+    stack: gtk::Stack,
+    dialog: glib::WeakRef<adw::Dialog>,
+    fit_pending: Cell<bool>,
     cover: CoverWidgets,
     logo: AssetWidgets,
     icon: AssetWidgets,
@@ -208,7 +223,6 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     let dialog = adw::Dialog::builder()
         .title(i18n::tr(lang, "cover_manager"))
         .content_width(980)
-        .content_height(760)
         .build();
     let header = adw::HeaderBar::new();
     let header_title = adw::WindowTitle::new(i18n::tr(lang, "cover_manager"), &game.name);
@@ -242,12 +256,14 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     let stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(180)
+        .vhomogeneous(false)
         .vexpand(true)
         .build();
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .vexpand(true)
+        .propagate_natural_height(false)
+        .vexpand(false)
         .child(&stack)
         .build();
     scrolled.set_has_frame(false);
@@ -276,7 +292,12 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
         dirs.clone(),
         lang,
         tx.clone(),
-        scrolled.clone(),
+        ManagerShell {
+            scroller: scrolled.clone(),
+            toolbar: toolbar.clone(),
+            stack: stack.clone(),
+            dialog: dialog.downgrade(),
+        },
     );
     stack.add_named(&view.cover_card(), Some("cover"));
     stack.add_named(&view.asset_card(Slot::Icon), Some("icon"));
@@ -294,6 +315,14 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
         });
     }
     view.connect_actions();
+    {
+        let this = Rc::downgrade(&view);
+        stack.connect_visible_child_name_notify(move |_| {
+            if let Some(view) = this.upgrade() {
+                view.request_fit();
+            }
+        });
+    }
     view.refresh_all();
     view.fill_grids(&Rc::new(ManagerData::default()));
     let configs = ui.state.borrow().settings.providers.clone();
@@ -327,6 +356,27 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
     });
     cursors::apply_on_map(&dialog);
     dialog.present(Some(parent));
+    view.request_fit();
+    // The sheet may open before the main window has its final size (the
+    // startup picker opens almost immediately). Re-fit while the window and
+    // dialog animations settle, then stop.
+    {
+        let this = view.clone();
+        let live = dialog.downgrade();
+        let mut remaining = 20;
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            if live.upgrade().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            this.request_fit();
+            remaining -= 1;
+            if remaining == 0 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
     let adjustment = scrolled.vadjustment();
     adjustment.set_value(0.0);
     let scrolled_top = scrolled.clone();
@@ -342,8 +392,14 @@ impl View {
         dirs: launcherx_core::paths::AppDirs,
         lang: Lang,
         tx: Sender<Message>,
-        scroller: gtk::ScrolledWindow,
+        shell: ManagerShell,
     ) -> Rc<Self> {
+        let ManagerShell {
+            scroller,
+            toolbar,
+            stack,
+            dialog,
+        } = shell;
         let cover = build_cover_card(&game, lang);
         let logo = build_asset_card(lang, Slot::Logo);
         let icon = build_asset_card(lang, Slot::Icon);
@@ -358,6 +414,10 @@ impl View {
             lang,
             tx,
             scroller,
+            toolbar,
+            stack,
+            dialog,
+            fit_pending: Cell::new(false),
             cover,
             logo,
             icon,
@@ -368,6 +428,46 @@ impl View {
         view.cover.selected.set(initial_kind);
         view.update_cover_selection();
         view
+    }
+
+    /// Sizes the dialog sheet to the active page. The manager used to have a
+    /// fixed height, so pages with a short grid left a tall empty scroller.
+    fn request_fit(self: &Rc<Self>) {
+        if self.fit_pending.replace(true) {
+            return;
+        }
+        let this = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(16), move || {
+            this.fit_pending.set(false);
+            this.fit_height();
+        });
+    }
+
+    fn fit_height(self: &Rc<Self>) {
+        let Some(dialog) = self.dialog.upgrade() else {
+            return;
+        };
+        let width = self.stack.width();
+        if width <= 0 {
+            return;
+        }
+        let (_, natural, _, _) = self.stack.measure(gtk::Orientation::Vertical, width);
+        let available = if dialog.height() > 0 {
+            (dialog.height() - 150).clamp(240, MANAGER_MAX_CONTENT_HEIGHT)
+        } else {
+            MANAGER_MAX_CONTENT_HEIGHT
+        };
+        let target = natural.clamp(0, available);
+        if self.scroller.min_content_height() != target {
+            self.scroller.set_min_content_height(target);
+        }
+        let toolbar_width = self.toolbar.width().max(width);
+        let (_, sheet, _, _) = self
+            .toolbar
+            .measure(gtk::Orientation::Vertical, toolbar_width);
+        if sheet > 0 && dialog.content_height() != sheet {
+            dialog.set_content_height(sheet);
+        }
     }
 
     fn cover_card(&self) -> gtk::Widget {
@@ -563,29 +663,50 @@ impl View {
                 self.tx.clone(),
             );
         }
+        self.request_fit();
     }
 
     fn build_candidate(self: &Rc<Self>, slot: Slot, candidate: &Candidate) {
         let grid = self.grid(slot).expect("asset manager slot has a grid");
+        let wide = slot == Slot::Hero;
         let (w, h) = slot.thumb_size();
         let overlay = gtk::Overlay::new();
         let placeholder = gtk::Image::from_icon_name("image-x-generic-symbolic");
         placeholder.set_pixel_size(28);
         placeholder.add_css_class("dim-label");
-        let picture = gtk::Picture::builder()
+        let mut picture_builder = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Cover)
-            .width_request(w)
-            .height_request(h)
-            .css_classes(["asset-thumb"])
-            .build();
-        overlay.set_child(Some(&placeholder));
-        overlay.add_overlay(&picture);
-        overlay.set_size_request(w, h);
+            .css_classes(["asset-thumb"]);
+        if !wide {
+            picture_builder = picture_builder.width_request(w).height_request(h);
+        }
+        let picture = picture_builder.build();
+        let media: gtk::Widget = if wide {
+            // Heroes are the only candidates kept on two full-width columns:
+            // the picture fills the card width so there is no dead space.
+            overlay.set_child(Some(&picture));
+            overlay.add_overlay(&placeholder);
+            overlay.set_hexpand(true);
+            picture.set_hexpand(true);
+            picture.set_height_request(h);
+            overlay.upcast()
+        } else {
+            overlay.set_child(Some(&placeholder));
+            overlay.add_overlay(&picture);
+            overlay.set_size_request(w, h);
+            overlay.upcast()
+        };
         self.previews
             .borrow_mut()
             .insert(candidate.key.clone(), picture.clone());
         let button = gtk::Button::builder()
-            .child(&overlay)
+            .child(&media)
+            .hexpand(wide)
+            .halign(if wide {
+                gtk::Align::Fill
+            } else {
+                gtk::Align::Start
+            })
             .css_classes(["flat", "asset-tile"])
             .can_focus(false)
             .tooltip_text(if candidate.detail.is_empty() {
@@ -597,7 +718,11 @@ impl View {
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(4)
-            .halign(gtk::Align::Start)
+            .halign(if wide {
+                gtk::Align::Fill
+            } else {
+                gtk::Align::Start
+            })
             .build();
         card.append(&button);
         let label = gtk::Label::builder()
@@ -784,6 +909,13 @@ impl View {
         let path = self
             .game()
             .and_then(|game| current_cover(&self.dirs, &game, kind));
+        self.cover.settings_title.set_label(i18n::tr(
+            self.lang,
+            match kind {
+                GridType::Static => "static_cover",
+                GridType::Animated => "animated_cover",
+            },
+        ));
         self.cover.selected_label.set_label(
             &path
                 .as_ref()
@@ -795,6 +927,18 @@ impl View {
                 })
                 .unwrap_or_else(|| i18n::tr(self.lang, "no_asset").to_string()),
         );
+        match &path {
+            Some(path) => {
+                self.cover.selected_label.remove_css_class("dim-label");
+                self.cover
+                    .selected_label
+                    .set_tooltip_text(Some(&path.display().to_string()));
+            }
+            None => {
+                self.cover.selected_label.add_css_class("dim-label");
+                self.cover.selected_label.set_tooltip_text(None);
+            }
+        }
         self.cover.remove.set_sensitive(path.is_some());
         self.cover.custom.set_visible(kind == GridType::Static);
         self.cover.grid_heading.set_label(i18n::tr(
@@ -909,6 +1053,18 @@ impl View {
                 })
                 .unwrap_or_else(|| i18n::tr(self.lang, "no_asset").to_string()),
         );
+        match &path {
+            Some(path) => {
+                widgets.label.remove_css_class("dim-label");
+                widgets
+                    .label
+                    .set_tooltip_text(Some(&path.display().to_string()));
+            }
+            None => {
+                widgets.label.add_css_class("dim-label");
+                widgets.label.set_tooltip_text(None);
+            }
+        }
     }
 
     /// Shows the current file through the static thumbnail cache. The original
@@ -1017,24 +1173,26 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     let (static_button, static_picture, static_placeholder) = current_cover_card(lang, "static");
     let (animated_button, animated_picture, animated_placeholder) =
         current_cover_card(lang, "animated");
-    let selected_label = gtk::Label::builder()
-        .label(i18n::tr(lang, "no_asset"))
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+    let settings_title = gtk::Label::builder()
+        .label(i18n::tr(lang, "static_cover"))
         .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
+        .css_classes(["asset-settings-title"])
         .build();
+    let (file_row, selected_label) = settings_file(lang);
     let actions = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
         .build();
-    let custom = gtk::Button::builder()
-        .label(i18n::tr(lang, "custom_image"))
-        .css_classes(["flat"])
-        .build();
-    let remove = gtk::Button::builder()
-        .label(i18n::tr(lang, "remove"))
-        .css_classes(["flat", "destructive-action"])
-        .build();
+    let custom = action_button(
+        "document-open-symbolic",
+        i18n::tr(lang, "custom_image"),
+        "asset-action-secondary",
+    );
+    let remove = action_button(
+        "user-trash-symbolic",
+        i18n::tr(lang, "remove"),
+        "asset-remove",
+    );
     actions.append(&custom);
     actions.append(&remove);
     let preference_model = gtk::StringList::new(&[
@@ -1054,13 +1212,10 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         .build();
     let preference_group = adw::PreferencesGroup::new();
     preference_group.add(&preference);
-    let settings = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .hexpand(true)
-        .valign(gtk::Align::Start)
-        .build();
-    settings.append(&selected_label);
+    let settings = settings_panel();
+    settings.append(&settings_title);
+    settings.append(&settings_caption(lang));
+    settings.append(&file_row);
     settings.append(&actions);
     settings.append(&preference_group);
     let top = gtk::Box::builder()
@@ -1073,7 +1228,7 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     card.append(&top);
 
     let grid_heading = available_heading(lang);
-    let grid = grid_box();
+    let grid = grid_box(7);
     let status = grid_status(lang);
     card.append(&grid_heading);
     card.append(&grid);
@@ -1086,6 +1241,7 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         static_placeholder,
         animated_picture,
         animated_placeholder,
+        settings_title,
         selected_label,
         grid_heading,
         grid,
@@ -1129,28 +1285,34 @@ fn build_asset_card(lang: Lang, slot: Slot) -> AssetWidgets {
         .css_classes(["asset-current"])
         .build();
     current.append(&preview_box);
-    let label = gtk::Label::builder()
-        .label(i18n::tr(lang, "no_asset"))
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-        .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
-        .build();
+    let (file_row, label) = settings_file(lang);
     let actions = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(8)
         .build();
-    let remove = gtk::Button::builder()
-        .label(i18n::tr(lang, "remove"))
-        .css_classes(["flat", "destructive-action"])
-        .build();
+    let remove = action_button(
+        "user-trash-symbolic",
+        i18n::tr(lang, "remove"),
+        "asset-remove",
+    );
     actions.append(&remove);
-    let settings = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .hexpand(true)
-        .valign(gtk::Align::Start)
+    let title = gtk::Label::builder()
+        .label(i18n::tr(
+            lang,
+            match slot {
+                Slot::Logo => "title_logo",
+                Slot::Icon => "square_icon",
+                Slot::Hero => "background_art",
+                _ => "current_file",
+            },
+        ))
+        .xalign(0.0)
+        .css_classes(["asset-settings-title"])
         .build();
-    settings.append(&label);
+    let settings = settings_panel();
+    settings.append(&title);
+    settings.append(&settings_caption(lang));
+    settings.append(&file_row);
     settings.append(&actions);
     let top = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -1160,7 +1322,7 @@ fn build_asset_card(lang: Lang, slot: Slot) -> AssetWidgets {
     top.append(&settings);
     card.append(&top);
     card.append(&available_heading(lang));
-    let grid = grid_box();
+    let grid = grid_box(if slot == Slot::Hero { 2 } else { 7 });
     card.append(&grid);
     let status = grid_status(lang);
     card.append(&status);
@@ -1188,6 +1350,61 @@ fn available_heading(lang: Lang) -> gtk::Label {
         .label(i18n::tr(lang, "available_artwork"))
         .xalign(0.0)
         .css_classes(["caption", "dim-label"])
+        .build()
+}
+
+fn settings_panel() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .hexpand(true)
+        .valign(gtk::Align::Start)
+        .css_classes(["asset-settings"])
+        .build()
+}
+
+fn settings_caption(lang: Lang) -> gtk::Label {
+    gtk::Label::builder()
+        .label(i18n::tr(lang, "current_file"))
+        .xalign(0.0)
+        .css_classes(["asset-settings-caption"])
+        .build()
+}
+
+fn settings_file(lang: Lang) -> (gtk::Box, gtk::Label) {
+    let icon = gtk::Image::from_icon_name("image-x-generic-symbolic");
+    icon.set_pixel_size(16);
+    icon.add_css_class("dim-label");
+    let label = gtk::Label::builder()
+        .label(i18n::tr(lang, "no_asset"))
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .css_classes(["asset-file"])
+        .build();
+    row.append(&icon);
+    row.append(&label);
+    (row, label)
+}
+
+fn action_button(icon: &str, text: &str, class: &str) -> gtk::Button {
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(16);
+    content.append(&image);
+    let label = gtk::Label::new(Some(text));
+    content.append(&label);
+    gtk::Button::builder()
+        .child(&content)
+        .css_classes(["asset-action", class])
         .build()
 }
 
@@ -1226,10 +1443,11 @@ fn overlay_into_box(overlay: gtk::Overlay) -> gtk::Box {
     box_
 }
 
-fn grid_box() -> gtk::FlowBox {
+fn grid_box(max_children: u32) -> gtk::FlowBox {
     gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
+        .max_children_per_line(max_children)
         .column_spacing(10)
         .row_spacing(10)
         .margin_top(2)
