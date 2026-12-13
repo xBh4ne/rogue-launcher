@@ -133,8 +133,9 @@ path.
   Background sections manage the Big Picture square icon, logo and hero with
   their own grids; Background heroes fill two full-width columns. The dialog
   grows with the active section and only scrolls when its content exceeds the
-  available height. Big Picture itself never edits covers and always uses
-  static artwork.
+  available height. Artwork fills its preview tile, logos stay wholly visible,
+  and the loading placeholder disappears as soon as an image arrives. Big
+  Picture itself never edits covers and always uses static artwork.
 - **Desktop grid.** Covers use a desktop-only **Small / Medium / Large** preset
   as their base width; the number of columns
   follows the window width and the tiles stretch so every row ends flush. Tiles

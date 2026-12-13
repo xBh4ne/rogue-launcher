@@ -488,14 +488,6 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Available artwork",
             It => "Artwork disponibili",
         },
-        "available_static_covers" => match lang {
-            En => "Available static covers",
-            It => "Copertine statiche disponibili",
-        },
-        "available_animated_covers" => match lang {
-            En => "Available animated covers",
-            It => "Copertine animate disponibili",
-        },
         "current_file" => match lang {
             En => "Current file",
             It => "File corrente",

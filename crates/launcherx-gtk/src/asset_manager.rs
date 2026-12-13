@@ -161,7 +161,6 @@ struct CoverWidgets {
     animated_placeholder: gtk::Image,
     settings_title: gtk::Label,
     selected_label: gtk::Label,
-    grid_heading: gtk::Label,
     grid: gtk::FlowBox,
     status: gtk::Label,
     preference: adw::ComboRow,
@@ -630,15 +629,6 @@ impl View {
         } else {
             ""
         });
-        if slot.is_cover() {
-            self.cover.grid_heading.set_label(i18n::tr(
-                self.lang,
-                match slot.grid_type() {
-                    GridType::Static => "available_static_covers",
-                    GridType::Animated => "available_animated_covers",
-                },
-            ));
-        }
         for candidate in candidates {
             self.build_candidate(slot, candidate);
         }
@@ -670,30 +660,24 @@ impl View {
         let grid = self.grid(slot).expect("asset manager slot has a grid");
         let wide = slot == Slot::Hero;
         let (w, h) = slot.thumb_size();
-        let overlay = gtk::Overlay::new();
         let placeholder = gtk::Image::from_icon_name("image-x-generic-symbolic");
         placeholder.set_pixel_size(28);
         placeholder.add_css_class("dim-label");
-        let mut picture_builder = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Cover)
-            .css_classes(["asset-thumb"]);
-        if !wide {
-            picture_builder = picture_builder.width_request(w).height_request(h);
-        }
-        let picture = picture_builder.build();
+        let picture = gtk::Picture::builder()
+            .content_fit(if slot == Slot::Logo {
+                gtk::ContentFit::Contain
+            } else {
+                gtk::ContentFit::Cover
+            })
+            .css_classes(["asset-thumb"])
+            .build();
+        let overlay = picture_overlay(&picture, &placeholder, (!wide).then_some(w), h);
         let media: gtk::Widget = if wide {
             // Heroes are the only candidates kept on two full-width columns:
             // the picture fills the card width so there is no dead space.
-            overlay.set_child(Some(&picture));
-            overlay.add_overlay(&placeholder);
             overlay.set_hexpand(true);
-            picture.set_hexpand(true);
-            picture.set_height_request(h);
             overlay.upcast()
         } else {
-            overlay.set_child(Some(&placeholder));
-            overlay.add_overlay(&picture);
-            overlay.set_size_request(w, h);
             overlay.upcast()
         };
         self.previews
@@ -941,13 +925,6 @@ impl View {
         }
         self.cover.remove.set_sensitive(path.is_some());
         self.cover.custom.set_visible(kind == GridType::Static);
-        self.cover.grid_heading.set_label(i18n::tr(
-            self.lang,
-            match kind {
-                GridType::Static => "available_static_covers",
-                GridType::Animated => "available_animated_covers",
-            },
-        ));
     }
 
     fn refresh_editor_cover_row(&self) {
@@ -1227,10 +1204,9 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
     top.append(&settings);
     card.append(&top);
 
-    let grid_heading = available_heading(lang);
     let grid = grid_box(7);
     let status = grid_status(lang);
-    card.append(&grid_heading);
+    card.append(&available_heading(lang));
     card.append(&grid);
     card.append(&status);
     CoverWidgets {
@@ -1243,7 +1219,6 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
         animated_placeholder,
         settings_title,
         selected_label,
-        grid_heading,
         grid,
         status,
         preference,
@@ -1254,7 +1229,8 @@ fn build_cover_card(game: &Game, lang: Lang) -> CoverWidgets {
 }
 
 fn current_cover_card(lang: Lang, title_key: &str) -> (gtk::Button, gtk::Picture, gtk::Image) {
-    let (preview_box, picture, placeholder) = preview_box(Slot::CoverStatic.preview_size());
+    let (preview_box, picture, placeholder) =
+        preview_box(Slot::CoverStatic.preview_size(), gtk::ContentFit::Cover);
     let label = gtk::Label::builder()
         .label(i18n::tr(lang, title_key))
         .halign(gtk::Align::Center)
@@ -1277,7 +1253,14 @@ fn current_cover_card(lang: Lang, title_key: &str) -> (gtk::Button, gtk::Picture
 
 fn build_asset_card(lang: Lang, slot: Slot) -> AssetWidgets {
     let card = card_base();
-    let (preview_box, picture, placeholder) = preview_box(slot.preview_size());
+    let (preview_box, picture, placeholder) = preview_box(
+        slot.preview_size(),
+        if slot == Slot::Logo {
+            gtk::ContentFit::Contain
+        } else {
+            gtk::ContentFit::Cover
+        },
+    );
     let current = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .halign(gtk::Align::Start)
@@ -1408,29 +1391,58 @@ fn action_button(icon: &str, text: &str, class: &str) -> gtk::Button {
         .build()
 }
 
-fn preview_box(size: (i32, i32)) -> (gtk::Box, gtk::Picture, gtk::Image) {
+fn preview_box(size: (i32, i32), fit: gtk::ContentFit) -> (gtk::Box, gtk::Picture, gtk::Image) {
     let placeholder = gtk::Image::from_icon_name("image-x-generic-symbolic");
     placeholder.set_pixel_size(36);
     placeholder.add_css_class("dim-label");
     let picture = gtk::Picture::builder()
-        .content_fit(gtk::ContentFit::Contain)
-        .width_request(size.0)
-        .height_request(size.1)
+        .content_fit(fit)
         .css_classes(["asset-preview"])
         .build();
-    let overlay = gtk::Overlay::builder()
-        .width_request(size.0)
-        .height_request(size.1)
-        .build();
-    overlay.set_child(Some(&placeholder));
-    overlay.add_overlay(&picture);
-    let picture_clone = picture.clone();
-    let placeholder_clone = placeholder.clone();
-    picture.connect_paintable_notify(move |picture| {
-        placeholder_clone.set_visible(picture.paintable().is_none());
-    });
-    let _ = picture_clone;
+    let overlay = picture_overlay(&picture, &placeholder, Some(size.0), size.1);
     (overlay_into_box(overlay), picture, placeholder)
+}
+
+/// Builds a fixed-viewport picture. The empty frame is the overlay's measured
+/// child, so the picture's natural aspect ratio can never resize the card: a
+/// wide hero would otherwise ask for a far wider container than its slot.
+/// The empty-state icon sits on top and disappears once the picture has a
+/// paintable, so it cannot show through transparent logos or icons.
+fn picture_overlay(
+    picture: &gtk::Picture,
+    placeholder: &gtk::Image,
+    width: Option<i32>,
+    height: i32,
+) -> gtk::Overlay {
+    let overlay = gtk::Overlay::new();
+    let frame = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    match width {
+        Some(width) => frame.set_size_request(width, height),
+        None => {
+            frame.set_height_request(height);
+            frame.set_hexpand(true);
+        }
+    }
+    overlay.set_child(Some(&frame));
+    picture.set_halign(gtk::Align::Fill);
+    picture.set_valign(gtk::Align::Fill);
+    picture.set_hexpand(true);
+    picture.set_vexpand(true);
+    overlay.add_overlay(picture);
+    placeholder.set_halign(gtk::Align::Center);
+    placeholder.set_valign(gtk::Align::Center);
+    overlay.add_overlay(placeholder);
+    placeholder.set_visible(picture.paintable().is_none());
+    let placeholder = placeholder.clone();
+    picture.connect_paintable_notify(move |picture| {
+        let visible = picture.paintable().is_none();
+        if placeholder.is_visible() != visible {
+            placeholder.set_visible(visible);
+        }
+    });
+    overlay
 }
 
 fn overlay_into_box(overlay: gtk::Overlay) -> gtk::Box {
