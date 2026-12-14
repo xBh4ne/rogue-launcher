@@ -167,11 +167,14 @@ accounts, no logins, no game installation/update management.
   30-50 fps (delays slower than 33 ms are shortened). Frames are stepped with a
   virtual clock: gdk-pixbuf's animation iterator is time based, so advancing it
   with the wall clock in a decode loop stores duplicate frames and makes
-  animations look frozen. Covers keep playing for one viewport of prefetch
-  and a 2 s grace after leaving the screen (so scrolling never pauses what is
-  visible); far offscreen covers and animations behind a modal dialog pause.
-  Playback streams frames from the cache file, so starting a cover costs one
-  frame read instead of loading its whole loop. Decoded frames are
+  animations look frozen. Only covers inside the visible viewport animate:
+  animations start when a tile enters the viewport and stop as soon as it
+  leaves it (including after window resizes, fullscreen transitions, sidebar
+  toggles or cover-size changes via the grid layout callback), and animations
+  behind a modal dialog or Big Picture pause. Offscreen animated covers stay
+  queued and start automatically when rendered. Playback streams frames from
+  the cache file, so starting a cover costs one frame read instead of loading
+  its whole loop. Decoded frames are
   cached on disk (`cache/animations`, pruned to 1 GiB) and warmed in the
   background, so a loop is decoded only when the cover is new and scrolling
   starts immediately. At most eight covers are decoded at once; a gdk-pixbuf

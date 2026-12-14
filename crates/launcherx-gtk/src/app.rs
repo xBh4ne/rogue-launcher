@@ -218,18 +218,12 @@ struct AnimScheduler {
     /// Workers playing already decoded frames (unbounded: everything visible
     /// plays).
     playing: HashMap<u64, String>,
-    /// When a playing cover left the prefetch area. Offscreen playback is
-    /// stopped only after a grace period, so scrolling back and forth never
-    /// pauses and restarts covers the user is looking at.
-    away_since: HashMap<String, Instant>,
 }
 
 /// Maximum number of covers being decoded at the same time. Playback has no
 /// limit, so every visible cover animates; decoding is staged to avoid a burst
 /// of dozens of heavy decoders after the window appears.
 const MAX_ANIMATION_PREPARES: usize = 8;
-/// An offscreen animation keeps running for this long before being stopped.
-const OFFSCREEN_GRACE: Duration = Duration::from_secs(2);
 /// Covers handed to GTK per main loop tick; keeps scrolling responsive during
 /// startup with large libraries.
 const COVERS_PER_TICK: usize = 4;
@@ -341,9 +335,9 @@ pub struct Ui {
     /// paused playback; resume requeues exactly this set instead of every
     /// animated tile in the library.
     paused_animation_keys: RefCell<Vec<String>>,
-    /// One-shot wakeup that applies the offscreen grace even when the user
-    /// stops scrolling right after a cover leaves the prefetch area.
-    retune_pending: Rc<RefCell<Option<glib::SourceId>>>,
+    /// Throttled one-shot wakeup that re-evaluates which animated covers are
+    /// actually inside the viewport after scrolling or layout changes.
+    retune_throttle: RefCell<Option<glib::SourceId>>,
     pub(crate) anim_cache_dir: PathBuf,
     /// Animated previews owned by the cover manager. They are separate from
     /// the grid scheduler because the manager dialog is modal and pauses the
@@ -757,7 +751,7 @@ pub fn activate(
         animations_ready: Cell::new(false),
         animations_paused: Cell::new(0),
         paused_animation_keys: RefCell::new(Vec::new()),
-        retune_pending: Rc::new(RefCell::new(None)),
+        retune_throttle: RefCell::new(None),
         anim_cache_dir,
         preview_animations: RefCell::new(HashMap::new()),
         preview_queue: RefCell::new(VecDeque::new()),
@@ -1281,37 +1275,21 @@ impl Ui {
         });
         self.search.add_controller(focus);
 
-        // Scrolling changes which animated covers are visible. Throttle
-        // instead of debounce: retune runs every 60 ms while scrolling, so
-        // covers entering the viewport start immediately instead of waiting
-        // for the user to stop.
-        let retune_debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
-        let schedule_retune = {
-            let ui = self.clone();
-            let debounce = retune_debounce.clone();
-            Rc::new(move || {
-                if debounce.borrow().is_some() {
-                    return;
-                }
-                let ui = ui.clone();
-                let debounce_inner = debounce.clone();
-                let id = glib::timeout_add_local_once(Duration::from_millis(60), move || {
-                    debounce_inner.borrow_mut().take();
-                    ui.retune_animations();
-                });
-                *debounce.borrow_mut() = Some(id);
-            })
-        };
+        // Scrolling and layout changes move covers into and out of the
+        // viewport. Throttle instead of debounce: retune runs every 60 ms
+        // while scrolling, so covers entering the viewport start immediately
+        // instead of waiting for the user to stop.
         {
-            let schedule = schedule_retune.clone();
+            let ui = self.clone();
             self.grid_scroller
                 .vadjustment()
-                .connect_value_changed(move |_| schedule());
-            let schedule = schedule_retune.clone();
-            self.grid_scroller.connect_map(move |_| schedule());
-            let schedule = schedule_retune.clone();
+                .connect_value_changed(move |_| ui.schedule_retune());
+            let ui = self.clone();
             self.grid_scroller
-                .connect_notify_local(Some("height"), move |_, _| schedule());
+                .connect_map(move |_| ui.schedule_retune());
+            let ui = self.clone();
+            self.grid
+                .connect_layout_changed(move || ui.schedule_retune());
         }
 
         let ui = self.clone();
@@ -1469,7 +1447,7 @@ impl Ui {
         self.stack
             .set_visible_child_name(if count == 0 { "empty" } else { "games" });
         self.queue_cover_loads();
-        self.retune_animations();
+        self.schedule_retune();
     }
 
     /// Snapshots visibility and sort keys once per rebuild. The GTK filter and
@@ -1706,6 +1684,7 @@ impl Ui {
             let child = make_tile(self, &game);
             self.grid.append(&child);
         }
+        self.schedule_retune();
         if self.pending_tiles.borrow().is_empty() {
             let order = self.pending_order.borrow().clone();
             if !order.is_empty() {
@@ -1944,6 +1923,9 @@ impl Ui {
                 fps: 0,
                 token: animated::next_token(),
             });
+            // The tile may not have been laid out yet when its cover arrives;
+            // retry once the pending layout pass has assigned its bounds.
+            self.schedule_retune();
         }
     }
 
@@ -2050,7 +2032,6 @@ impl Ui {
         scheduler.starting.clear();
         scheduler.playing.clear();
         scheduler.queue.clear();
-        scheduler.away_since.clear();
     }
 
     fn stop_animation_target(&self, key: &str) {
@@ -2319,16 +2300,33 @@ impl Ui {
         let top = adjustment.value();
         let visible_height = scroller.height().max(1) as f64;
         let bottom = top + visible_height;
-        // One full viewport of prefetch: small scrolls never stop animations
-        // the user can still see, and covers entering the viewport are ready.
-        let margin = visible_height;
-        let y0 = bounds.y() as f64 - margin;
-        let y1 = bounds.y() as f64 + bounds.height() as f64 + margin;
+        // Strict viewport test: covers outside the rendered area must not
+        // waste CPU/GPU on frames nobody can see. They are started and stopped
+        // as they enter or leave the visible viewport.
+        let y0 = bounds.y() as f64;
+        let y1 = y0 + bounds.height() as f64;
         y1 > top && y0 < bottom
     }
 
+    /// Schedules a throttled visibility re-evaluation. Called on scrolling,
+    /// grid layout changes and new animated covers.
+    fn schedule_retune(self: &Rc<Self>) {
+        if self.retune_throttle.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(Duration::from_millis(60), move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            ui.retune_throttle.borrow_mut().take();
+            ui.retune_animations();
+        });
+        *self.retune_throttle.borrow_mut() = Some(id);
+    }
+
     /// Stops animations that scrolled out of view and starts the queued ones
-    /// that are visible now. Debounced by the scroll handler.
+    /// that are visible now. Throttled by [`Ui::schedule_retune`].
     fn retune_animations(self: &Rc<Self>) {
         let running: Vec<String> = {
             let scheduler = self.animations.borrow();
@@ -2339,55 +2337,27 @@ impl Ui {
                 .cloned()
                 .collect()
         };
-        let now = Instant::now();
-        let mut to_stop = Vec::new();
-        {
-            let mut scheduler = self.animations.borrow_mut();
-            for key in &running {
-                if self.target_should_keep(key) {
-                    scheduler.away_since.remove(key);
-                } else {
-                    scheduler.away_since.entry(key.clone()).or_insert(now);
-                }
+        let to_stop: Vec<String> = running
+            .into_iter()
+            .filter(|key| !self.target_should_keep(key))
+            .collect();
+        if !to_stop.is_empty() {
+            let size = self.state.borrow().settings.cover_size;
+            let (width, height) = cover_dims(size);
+            for key in to_stop {
+                tracing::debug!("animation stopped offscreen for {key}");
+                self.stop_animation_target(&key);
+                self.set_target_animating(&key, false);
+                self.restore_static(&key);
+                // Keep it queued so it restarts when it enters the viewport.
+                self.requeue_animation_sized(&key, width, height, false);
             }
-            // Forget entries whose worker already ended.
-            scheduler
-                .away_since
-                .retain(|key, _| running.iter().any(|running| running == key));
-            for (key, since) in &scheduler.away_since {
-                if now.duration_since(*since) >= OFFSCREEN_GRACE {
-                    to_stop.push(key.clone());
-                }
-            }
-        }
-        for key in to_stop {
-            self.animations.borrow_mut().away_since.remove(&key);
-            self.stop_animation_target(&key);
-            self.set_target_animating(&key, false);
-            self.restore_static(&key);
-            // Queue it again so it resumes as soon as it is visible.
-            self.requeue_animation(&key);
-        }
-        // The grace is a timer, not a scroll event: without this one-shot the
-        // last retune happens before the grace elapses and an animation that
-        // left the viewport keeps streaming until the user scrolls again.
-        let waiting = !self.animations.borrow().away_since.is_empty();
-        if waiting && self.retune_pending.borrow().is_none() {
-            let weak = Rc::downgrade(self);
-            let pending = self.retune_pending.clone();
-            let id = glib::timeout_add_local_once(OFFSCREEN_GRACE, move || {
-                *pending.borrow_mut() = None;
-                if let Some(ui) = weak.upgrade() {
-                    ui.retune_animations();
-                }
-            });
-            *self.retune_pending.borrow_mut() = Some(id);
         }
         self.pump_animations();
     }
 
     /// Rebuilds the animation task of one existing target from its current
-    /// cover. Used when a tile scrolled back into view.
+    /// cover, queuing it for playback when it becomes visible.
     fn requeue_animation(self: &Rc<Self>, key: &str) {
         let size = self.state.borrow().settings.cover_size;
         let (width, height) = cover_dims(size);

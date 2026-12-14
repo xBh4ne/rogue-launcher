@@ -15,7 +15,8 @@
 //! right edge. Everything is computed during allocation, so a resize never
 //! shows a frame with the wrong gap.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -96,6 +97,9 @@ mod imp {
         pub gap: Cell<i32>,
         /// Zero means unlimited; a positive value caps the columns.
         pub max_cols: Cell<i32>,
+        /// Last allocated size, used to notice resizes and layout changes.
+        pub allocated: Cell<(i32, i32)>,
+        pub on_layout_changed: RefCell<Option<Rc<dyn Fn()>>>,
     }
 
     #[glib::object_subclass]
@@ -138,7 +142,7 @@ mod imp {
             (total, total, -1, -1)
         }
 
-        fn allocate(&self, widget: &gtk::Widget, width: i32, _height: i32, _baseline: i32) {
+        fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
             let min_width = self.min_width.get().max(1);
             let gap = self.gap.get().max(0);
             let metrics = metrics_for_capped(width, min_width, gap, self.max_cols.get());
@@ -170,6 +174,12 @@ mod imp {
                     .translate(&gtk::graphene::Point::new(x as f32, y as f32));
                 current.allocate(card_w, card_h, -1, Some(transform));
                 index += 1;
+            }
+            if self.allocated.replace((width, height)) != (width, height) {
+                let callback = self.on_layout_changed.borrow().clone();
+                if let Some(callback) = callback {
+                    callback();
+                }
             }
         }
     }
@@ -256,6 +266,18 @@ impl CardGrid {
 
     pub(crate) fn remove(&self, child: &impl IsA<gtk::Widget>) {
         child.as_ref().unparent();
+    }
+
+    /// Runs `callback` whenever the grid allocation changes size. Used to
+    /// re-evaluate visible animated covers after the compositor resizes the
+    /// window or the sidebar/cover size changes the layout.
+    pub(crate) fn connect_layout_changed(&self, callback: impl Fn() + 'static) {
+        if let Some(layout) = self.layout_manager().and_downcast::<GridLayoutObj>() {
+            layout
+                .imp()
+                .on_layout_changed
+                .replace(Some(Rc::new(callback)));
+        }
     }
 
     /// Base card width, from the desktop preset. The layout recalculates at
