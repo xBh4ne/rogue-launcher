@@ -20,11 +20,17 @@ use crate::cover_search::{MATCH_THRESHOLD, match_score, search_variants};
 use crate::covers::sniff_image_extension;
 use crate::fsutil::write_atomic;
 use crate::model::{Game, Source};
-use crate::sgdb::{Asset, AssetKind, AssetSource, SgdbClient};
+use crate::sgdb::{Asset, AssetKind, AssetSource, SgdbClient, SgdbError};
 use crate::util::{now_unix, slugify};
 
 /// Failed/partial lookups are retried after this delay, not on every selection.
 const RETRY_AFTER_SECS: i64 = 3 * 24 * 60 * 60;
+/// Partial results caused by a transient error retry sooner than a complete
+/// lookup, so an icon or logo that failed to download is filled in promptly.
+const PARTIAL_RETRY_SECS: i64 = 5 * 60;
+/// Current artwork index format. Version 2 marks partial legacy entries for a
+/// prompt retry (older versions silently locked them for three days).
+const ARTWORK_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtworkPaths {
@@ -61,6 +67,12 @@ pub struct ArtworkEntry {
     pub paths: ArtworkPaths,
     #[serde(default)]
     pub failed: bool,
+    /// True when a transient request/download error left the entry partial;
+    /// such entries are retried after [`PARTIAL_RETRY_SECS`] instead of the
+    /// normal three-day delay. A manual removal clears it so the manager's
+    /// intentional empty slot is not refetched immediately.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,7 +85,7 @@ struct ArtworkFile {
 impl Default for ArtworkFile {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: ARTWORK_VERSION,
             games: BTreeMap::new(),
         }
     }
@@ -108,10 +120,26 @@ impl ArtworkCache {
     }
 
     fn read_file(path: &Path) -> ArtworkFile {
-        fs::read_to_string(path)
+        let mut file = fs::read_to_string(path)
             .ok()
             .and_then(|text| serde_json::from_str::<ArtworkFile>(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if file.version < ARTWORK_VERSION {
+            // Older entries cached partial SteamGridDB results for three days,
+            // including icons skipped by the old PNG-only MIME filter. Give
+            // them one immediate retry without discarding existing files.
+            for entry in file.games.values_mut() {
+                if entry.paths.hero.is_none()
+                    || entry.paths.logo.is_none()
+                    || entry.paths.icon.is_none()
+                {
+                    entry.incomplete = true;
+                    entry.checked_at = 0;
+                }
+            }
+            file.version = ARTWORK_VERSION;
+        }
+        file
     }
 
     /// Defers the per-game write until `flush` (batch workers save once per
@@ -183,7 +211,12 @@ impl ArtworkCache {
 
     fn fresh(&self, game_id: &str, now: i64) -> Option<ArtworkPaths> {
         let entry = self.get(game_id)?;
-        (now - entry.checked_at < RETRY_AFTER_SECS).then(|| entry.paths.existing())
+        let ttl = if entry.incomplete {
+            PARTIAL_RETRY_SECS
+        } else {
+            RETRY_AFTER_SECS
+        };
+        (now - entry.checked_at < ttl).then(|| entry.paths.existing())
     }
 }
 
@@ -225,6 +258,7 @@ pub fn fetch_artwork(
     }
     let dir = artwork_root.join(slugify(&game.id));
     let mut paths = old.clone();
+    let mut incomplete = false;
 
     // Big Picture never shows animated covers, so Steam is the default artwork
     // source: it needs no key and gives every Steam game a hero and a logo.
@@ -237,24 +271,33 @@ pub fn fetch_artwork(
                 && let Some(url) = assets.hero.as_deref()
             {
                 paths.hero = download_url(url, &dir, "hero");
+                if paths.hero.is_none() {
+                    incomplete = true;
+                }
             }
             if paths.logo.is_none()
                 && let Some(url) = assets.logo.as_deref()
             {
                 paths.logo = download_url(url, &dir, "logo");
+                if paths.logo.is_none() {
+                    incomplete = true;
+                }
             }
         }
         Err(error) if error.is_missing() => {}
         Err(error) => {
             // A transient Steam failure is not "this game has no artwork".
-            // Keep the previous files and retry next time instead of writing a
-            // three-day negative entry.
+            // Keep going with SteamGridDB (when configured); only preserve the
+            // old entry if no other source can fill the missing slots.
             tracing::warn!("steam artwork for {}: {error}", game.name);
-            return old;
+            incomplete = true;
         }
     }
 
     let key = api_key.trim();
+    if key.is_empty() && incomplete {
+        return old;
+    }
     let mut sgdb_id = None;
     if !key.is_empty() && (paths.hero.is_none() || paths.logo.is_none() || paths.icon.is_none()) {
         let client = SgdbClient::new(key);
@@ -269,47 +312,71 @@ pub fn fetch_artwork(
         // Platform lookup only makes sense for a numeric app id, and if it
         // failed or returned nothing, searching by title is the reliable
         // fallback.
-        if lists.is_empty()
-            && let Some(id) = resolve_game_id(&client, game)
-        {
-            sgdb_id = Some(id);
-            lists = fetch_lists(key, AssetSource::Game(id));
-        }
-        if lists.is_empty() && lists.errors > 0 {
-            // Authentication/network failures must not become a three-day
-            // "no artwork" cache entry; keep the previous files and retry.
-            return old;
+        if lists.is_empty() {
+            match resolve_game_id(&client, game) {
+                Ok(Some(id)) => {
+                    sgdb_id = Some(id);
+                    lists = fetch_lists(key, AssetSource::Game(id));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!("artwork game lookup failed: {error}");
+                    incomplete = true;
+                }
+            }
         }
 
         // Try the ranked candidates in order: a broken URL on the best-looking
-        // asset must not leave the slot empty when the next one works.
+        // asset must not leave the slot empty when the next one works. If a
+        // list had candidates but every download failed, retry soon.
         if paths.hero.is_none() {
+            let had_candidates = !lists.heroes.is_empty();
             for asset in ranked_by(&lists.heroes, hero_rank) {
                 if let Some(path) = download_asset(&client, asset, &dir, "hero") {
                     paths.hero = Some(path);
                     break;
                 }
             }
+            if had_candidates && paths.hero.is_none() {
+                incomplete = true;
+            }
         }
         if paths.logo.is_none() {
+            let had_candidates = !lists.logos.is_empty();
             for asset in ranked_by(&lists.logos, logo_rank) {
                 if let Some(path) = download_asset(&client, asset, &dir, "logo") {
                     paths.logo = Some(path);
                     break;
                 }
             }
+            if had_candidates && paths.logo.is_none() {
+                incomplete = true;
+            }
         }
         if paths.icon.is_none() {
+            let had_candidates = !lists.icons.is_empty();
             for asset in ranked_by(&lists.icons, icon_rank) {
                 if let Some(path) = download_asset(&client, asset, &dir, "icon") {
                     paths.icon = Some(path);
                     break;
                 }
             }
+            if had_candidates && paths.icon.is_none() {
+                incomplete = true;
+            }
+        }
+        if lists.errors > 0
+            && (paths.hero.is_none() || paths.logo.is_none() || paths.icon.is_none())
+        {
+            incomplete = true;
         }
     }
 
     let paths = paths.existing();
+    let missing = paths.hero.is_none() || paths.logo.is_none() || paths.icon.is_none();
+    if !missing {
+        incomplete = false;
+    }
     let failed = paths.is_empty();
     cache.set(
         &game.id,
@@ -318,6 +385,7 @@ pub fn fetch_artwork(
             checked_at: now,
             paths: paths.clone(),
             failed,
+            incomplete,
         },
     );
     if !cache.deferred
@@ -335,10 +403,20 @@ fn is_direct_source(game: &Game) -> bool {
         && (game.source == Source::Steam || game.online_fix || game.source == Source::Local)
 }
 
-fn resolve_game_id(client: &SgdbClient, game: &Game) -> Option<u64> {
+fn resolve_game_id(client: &SgdbClient, game: &Game) -> Result<Option<u64>, SgdbError> {
+    let mut any_success = false;
+    let mut last_error = None;
     for variant in search_variants(game.search_title()).into_iter().take(5) {
-        let Ok(matches) = client.search(&variant) else {
-            continue;
+        let matches = match client.search(&variant) {
+            Ok(matches) => {
+                any_success = true;
+                matches
+            }
+            Err(error) => {
+                tracing::debug!("artwork search failed: {error}");
+                last_error = Some(error);
+                continue;
+            }
         };
         let best = matches
             .iter()
@@ -348,10 +426,16 @@ fn resolve_game_id(client: &SgdbClient, game: &Game) -> Option<u64> {
             })
             .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         if let Some((_, item)) = best {
-            return Some(item.id);
+            return Ok(Some(item.id));
         }
     }
-    None
+    if any_success {
+        Ok(None)
+    } else if let Some(error) = last_error {
+        Err(error)
+    } else {
+        Ok(None)
+    }
 }
 
 fn fetch_lists(api_key: &str, source: AssetSource) -> AssetLists {
@@ -515,6 +599,7 @@ mod tests {
                     icon: None,
                 },
                 failed: false,
+                incomplete: false,
             },
         );
         cache.save().unwrap();
@@ -534,6 +619,7 @@ mod tests {
             checked_at: now_unix(),
             paths: ArtworkPaths::default(),
             failed: false,
+            incomplete: false,
         };
         let mut first = ArtworkCache::open(&index);
         let mut second = ArtworkCache::open(&index);
@@ -547,6 +633,69 @@ mod tests {
     }
 
     #[test]
+    fn legacy_partial_entries_are_marked_for_an_immediate_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.json");
+        let now = now_unix();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "games": {
+                "local:partial": {
+                    "checked_at": now,
+                    "failed": false
+                },
+                "local:complete": {
+                    "checked_at": now,
+                    "failed": false,
+                    "hero": "/tmp/h",
+                    "logo": "/tmp/l",
+                    "icon": "/tmp/i"
+                }
+            }
+        });
+        fs::write(&index, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let cache = ArtworkCache::open(&index);
+        let partial = cache.get("local:partial").unwrap();
+        assert!(partial.incomplete);
+        assert_eq!(partial.checked_at, 0);
+        assert!(cache.fresh("local:partial", now).is_none());
+        let complete = cache.get("local:complete").unwrap();
+        assert!(!complete.incomplete);
+        assert_eq!(complete.checked_at, now);
+    }
+
+    #[test]
+    fn incomplete_entries_retry_sooner_than_complete_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.json");
+        let now = now_unix();
+        let hero = dir.path().join("hero.png");
+        fs::write(&hero, b"png").unwrap();
+        let mut cache = ArtworkCache::open(&index);
+        cache.set(
+            "local:partial",
+            ArtworkEntry {
+                sgdb_id: None,
+                checked_at: now,
+                paths: ArtworkPaths {
+                    hero: Some(hero),
+                    logo: None,
+                    icon: None,
+                },
+                failed: false,
+                incomplete: true,
+            },
+        );
+        cache.save().unwrap();
+        assert!(cache.fresh("local:partial", now).is_some());
+        assert!(
+            cache
+                .fresh("local:partial", now + PARTIAL_RETRY_SECS + 1)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn later_saves_do_not_reapply_stale_entries() {
         let dir = tempfile::tempdir().unwrap();
         let index = dir.path().join("index.json");
@@ -555,6 +704,7 @@ mod tests {
             checked_at: now_unix(),
             paths: ArtworkPaths::default(),
             failed: false,
+            incomplete: false,
         };
         // The long-lived worker and a fresh manager instance.
         let mut worker = ArtworkCache::open(&index);

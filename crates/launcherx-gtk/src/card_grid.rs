@@ -200,6 +200,16 @@ mod imp {
             let layout = super::GridLayoutObj::with_metrics(MIN_CARD_W, GRID_GAP, 0);
             self.obj().set_layout_manager(Some(layout));
         }
+
+        fn dispose(&self) {
+            // Manually parented children must be unparented before the grid is
+            // finalized. Otherwise GTK warns and leaves them with a dangling
+            // parent pointer, which segfaults on the next style pass (e.g.
+            // opening Big Picture after the cover manager closed).
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
     }
 
     impl WidgetImpl for CardGrid {}

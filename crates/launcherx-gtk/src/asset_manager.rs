@@ -2164,6 +2164,7 @@ fn apply_asset_bytes(
         checked_at: now,
         paths: ArtworkPaths::default(),
         failed: false,
+        incomplete: false,
     });
     match slot {
         Slot::Logo => entry.paths.logo = Some(path),
@@ -2173,6 +2174,7 @@ fn apply_asset_bytes(
     }
     entry.checked_at = now;
     entry.failed = false;
+    entry.incomplete = false;
     cache.set(&game.id, entry);
     cache.save().map_err(|error| error.to_string())?;
     Ok(current_artwork(dirs, &game.id))
@@ -2197,6 +2199,9 @@ fn clear_asset(
     }
     entry.checked_at = now;
     entry.failed = false;
+    // A deliberately cleared slot is complete: do not auto-refetch it on the
+    // next Big Picture selection.
+    entry.incomplete = false;
     cache.set(game_id, entry);
     if cache.save().is_err() {
         return None;
@@ -2260,18 +2265,18 @@ fn spawn_load(
                             let static_grids = inner.spawn(|| client.grids(id, GridType::Static));
                             let animated_grids =
                                 inner.spawn(|| client.grids(id, GridType::Animated));
-                            let logos = inner
-                                .spawn(|| client.assets(AssetKind::Logo, &AssetSource::Game(id)));
-                            let icons = inner
-                                .spawn(|| client.assets(AssetKind::Icon, &AssetSource::Game(id)));
-                            let heroes = inner
-                                .spawn(|| client.assets(AssetKind::Hero, &AssetSource::Game(id)));
+                            let logos =
+                                inner.spawn(|| fetch_asset_list(&client, AssetKind::Logo, id));
+                            let icons =
+                                inner.spawn(|| fetch_asset_list(&client, AssetKind::Icon, id));
+                            let heroes =
+                                inner.spawn(|| fetch_asset_list(&client, AssetKind::Hero, id));
                             (
                                 static_grids.join().ok().and_then(Result::ok),
                                 animated_grids.join().ok().and_then(Result::ok),
-                                logos.join().ok().and_then(Result::ok),
-                                icons.join().ok().and_then(Result::ok),
-                                heroes.join().ok().and_then(Result::ok),
+                                logos.join().ok().flatten(),
+                                icons.join().ok().flatten(),
+                                heroes.join().ok().flatten(),
                             )
                         });
                     if let Some(grids) = static_grids {
@@ -2384,6 +2389,28 @@ fn spawn_load(
         dedupe(&mut data.heroes);
         let _ = tx.send(Message::Data(data));
     });
+}
+
+/// Fetches one asset list with a short retry so a single transient error
+/// cannot leave the manager with a partial set of icons/logos/heroes.
+fn fetch_asset_list(
+    client: &SgdbClient,
+    kind: AssetKind,
+    id: u64,
+) -> Option<Vec<launcherx_core::sgdb::Asset>> {
+    let source = AssetSource::Game(id);
+    for attempt in 0..2 {
+        match client.assets(kind, &source) {
+            Ok(assets) => return Some(assets),
+            Err(error) => {
+                tracing::warn!("SteamGridDB {} lookup failed: {error}", asset_key(kind));
+                if attempt == 0 {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn best_sgdb_id(client: &SgdbClient, game: &Game) -> Option<u64> {

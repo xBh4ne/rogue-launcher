@@ -165,12 +165,9 @@ impl SgdbClient {
         };
         let response: ApiResponse<Vec<Asset>> =
             self.response(&format!("{base}?{}", kind.query()))?;
-        Ok(response
-            .data
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|asset| !asset.url.is_empty())
-            .collect())
+        let mut assets = response.data.unwrap_or_default();
+        assets.retain_mut(normalize_asset);
+        Ok(assets)
     }
 
     /// Downloads an image from SteamGridDB's CDN.
@@ -223,6 +220,7 @@ fn prepare_grids(response: ApiResponse<Vec<Grid>>) -> Vec<Grid> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn encodes_search_terms() {
@@ -231,6 +229,61 @@ mod tests {
             crate::util::url_escape("Hades&Hades II"),
             "Hades%26Hades%20II"
         );
+    }
+
+    fn asset(url: &str, thumb: &str, mime: &str) -> Asset {
+        Asset {
+            id: 1,
+            url: url.to_string(),
+            thumb: thumb.to_string(),
+            mime: mime.to_string(),
+            style: None,
+            language: None,
+            width: 0,
+            height: 0,
+        }
+    }
+
+    #[test]
+    fn ico_icons_fall_back_to_the_png_thumbnail_and_keep_dimensions() {
+        let mut icon = asset(
+            "https://cdn2.steamgriddb.com/icon/abc.ico",
+            "https://cdn2.steamgriddb.com/icon/abc/32/512x512.png",
+            "image/vnd.microsoft.icon",
+        );
+        assert!(normalize_asset(&mut icon));
+        assert_eq!(
+            icon.url,
+            "https://cdn2.steamgriddb.com/icon/abc/32/512x512.png"
+        );
+        assert_eq!((icon.width, icon.height), (512, 512));
+    }
+
+    #[test]
+    fn supported_images_are_kept_and_unusable_ones_are_dropped() {
+        let mut png = asset(
+            "https://cdn2.steamgriddb.com/icon/abc.png",
+            "https://cdn2.steamgriddb.com/icon_thumb/abc.png",
+            "image/png",
+        );
+        png.width = 256;
+        png.height = 256;
+        assert!(normalize_asset(&mut png));
+        assert_eq!(png.url, "https://cdn2.steamgriddb.com/icon/abc.png");
+
+        let mut broken = asset(
+            "https://cdn2.steamgriddb.com/asset/file.bin",
+            "https://cdn2.steamgriddb.com/asset/thumb.bin",
+            "application/octet-stream",
+        );
+        assert!(!normalize_asset(&mut broken));
+    }
+
+    #[test]
+    fn asset_queries_do_not_filter_out_ico_icons() {
+        for kind in [AssetKind::Hero, AssetKind::Logo, AssetKind::Icon] {
+            assert!(!kind.query().contains("mimes="));
+        }
     }
 }
 
@@ -252,16 +305,70 @@ impl AssetKind {
     }
 
     fn query(self) -> &'static str {
-        match self {
-            AssetKind::Hero => "types=static&nsfw=false&humor=false&epilepsy=false&limit=50",
-            AssetKind::Logo => {
-                "types=static&mimes=image/png,image/webp&nsfw=false&humor=false&epilepsy=false&limit=50"
-            }
-            AssetKind::Icon => {
-                "types=static&mimes=image/png&nsfw=false&humor=false&epilepsy=false&limit=50"
-            }
-        }
+        // Do not filter by `mimes`: SteamGridDB's official icons are mostly
+        // ICO files, so `mimes=image/png` silently removed the best artwork.
+        // Unsupported payloads are converted to their PNG thumbnail below.
+        let _ = self;
+        "types=static&nsfw=false&humor=false&epilepsy=false&limit=50"
     }
+}
+
+/// True for image formats supported by the storage layer (magic-byte sniffing
+/// and the image decoders). ICO is intentionally absent: SteamGridDB serves
+/// PNG thumbnails for ICO icons, which works everywhere including GTK.
+fn supported_image_url(url: &str, mime: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or("");
+    if let Some((_, extension)) = name.rsplit_once('.') {
+        return matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif"
+        );
+    }
+    let mime = mime.trim().to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/jpg" | "image/webp" | "image/gif" | "image/avif"
+    )
+}
+
+/// Width and height encoded in a SteamGridDB thumbnail URL such as
+/// `.../32/512x512.png`. Used for ICO icons, whose API width/height are 0.
+fn dimensions_from_url(url: &str) -> Option<(u32, u32)> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or("");
+    let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(name);
+    let (width, height) = stem.split_once(['x', 'X'])?;
+    let width = width.parse().ok()?;
+    let height = height.parse().ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Picks a downloadable supported image for the asset. ICO icons fall back to
+/// the PNG `thumb` SteamGridDB already provides.
+fn normalize_asset(asset: &mut Asset) -> bool {
+    let url_ok = !asset.url.is_empty() && supported_image_url(&asset.url, &asset.mime);
+    if !url_ok {
+        if asset.thumb.is_empty() || !supported_image_url(&asset.thumb, "") {
+            return false;
+        }
+        asset.url = asset.thumb.clone();
+        asset.mime = if asset.url.to_ascii_lowercase().contains(".jpg")
+            || asset.url.to_ascii_lowercase().contains(".jpeg")
+        {
+            "image/jpeg".to_string()
+        } else {
+            "image/png".to_string()
+        };
+    }
+    if (asset.width == 0 || asset.height == 0)
+        && let Some((width, height)) =
+            dimensions_from_url(&asset.thumb).or_else(|| dimensions_from_url(&asset.url))
+    {
+        asset.width = width;
+        asset.height = height;
+    }
+    true
 }
 
 /// Where a SteamGridDB asset list should be requested from.

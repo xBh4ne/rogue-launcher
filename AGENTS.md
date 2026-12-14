@@ -227,7 +227,10 @@ accounts, no logins, no game installation/update management.
 - The desktop has a single Cartridges-style grid view: no list mode, no view
   switch and no size slider. The grid is a custom `GtkLayoutManager`
   (`card_grid.rs`, `CardGrid` + `GridLayout`), not a FlowBox: GTK has no
-  `repeat(auto-fill, minmax(...))`. Cards use the selected cover-size minimum
+  `repeat(auto-fill, minmax(...))`. Its manually parented children are
+  unparented in `dispose`; otherwise closing a dialog leaves dangling widgets
+  and GTK segfaults on the next style pass (e.g. opening Big Picture). Cards
+  use the selected cover-size minimum
   (110-350 px; default 180) and stretch to absorb the slack, so the gap is
   always exactly `GRID_GAP`; a new column resets them to that minimum.
   Positions use rounded column boundaries
@@ -607,7 +610,13 @@ accounts, no logins, no game installation/update management.
   A dedicated worker fetches them and stores them under `data/artwork` with an
   `index.json` negative cache; new imports are queued immediately even without
   a key, and each type tries the ranked candidates in order so a broken URL
-  falls through to the next artwork. Big Picture cards use the shared thumbnail
+  falls through to the next artwork. SteamGridDB asset queries do not filter
+  by MIME (most official icons are ICO); ICO or otherwise unsupported URLs are
+  normalized to their PNG thumbnail, with dimensions parsed for ranking.
+  Transient partial results are marked incomplete and retried after 5 minutes
+  instead of 3 days; legacy partial entries retry immediately, while a manual
+  removal clears the flag so empty slots are not refetched. Big Picture cards
+  use the shared thumbnail
   pool; selecting a game fetches its artwork lazily (cover-derived square icons
   are shown until the real icon arrives), and the Home rail only requests
   covers around the viewport even though it lists the whole library.
