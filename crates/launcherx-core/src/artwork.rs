@@ -83,34 +83,69 @@ impl Default for ArtworkFile {
 pub struct ArtworkCache {
     path: PathBuf,
     file: ArtworkFile,
-    /// Entries changed since `open`. `save` merges only these into the current
-    /// file, so the manager and the background artwork worker cannot overwrite
-    /// each other's games with a stale in-memory copy.
+    /// Entries changed since the last save. `save` merges only these into the
+    /// current file and then adopts it, so the manager and the background
+    /// artwork worker cannot overwrite each other's games with a stale
+    /// in-memory copy.
     dirty: BTreeSet<String>,
+    stamp: Option<(u64, u64)>,
+    /// When true, per-game saves are skipped; `flush` persists once.
+    deferred: bool,
 }
 
 impl ArtworkCache {
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let file = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<ArtworkFile>(&text).ok())
-            .unwrap_or_default();
+        let stamp = crate::util::file_stamp(&path);
+        let file = Self::read_file(&path);
         Self {
             path,
             file,
             dirty: BTreeSet::new(),
+            stamp,
+            deferred: false,
         }
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
+    fn read_file(path: &Path) -> ArtworkFile {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ArtworkFile>(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Defers the per-game write until `flush` (batch workers save once per
+    /// request instead of rewriting the whole index for every game).
+    pub fn set_deferred(&mut self, deferred: bool) {
+        self.deferred = deferred;
+    }
+
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.deferred = false;
+        self.save()
+    }
+
+    /// Adopts entries written by another instance (the cover manager) since
+    /// this cache was opened, keeping our own unsaved changes on top.
+    pub fn reload_if_changed(&mut self) {
+        if crate::util::file_stamp(&self.path) == self.stamp {
+            return;
+        }
+        let mut file = Self::read_file(&self.path);
+        for id in &self.dirty {
+            if let Some(entry) = self.file.games.get(id) {
+                file.games.insert(id.clone(), entry.clone());
+            }
+        }
+        self.file = file;
+        self.stamp = crate::util::file_stamp(&self.path);
+    }
+
+    pub fn save(&mut self) -> std::io::Result<()> {
         if self.dirty.is_empty() {
             return Ok(());
         }
-        let mut file = fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<ArtworkFile>(&text).ok())
-            .unwrap_or_default();
+        let mut file = Self::read_file(&self.path);
         for id in &self.dirty {
             if let Some(entry) = self.file.games.get(id) {
                 file.games.insert(id.clone(), entry.clone());
@@ -118,7 +153,11 @@ impl ArtworkCache {
         }
         let bytes = serde_json::to_vec_pretty(&file)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        write_atomic(&self.path, &bytes, false)
+        write_atomic(&self.path, &bytes, false)?;
+        self.file = file;
+        self.stamp = crate::util::file_stamp(&self.path);
+        self.dirty.clear();
+        Ok(())
     }
 
     pub fn get(&self, game_id: &str) -> Option<&ArtworkEntry> {
@@ -173,6 +212,7 @@ pub fn fetch_artwork(
     cache: &mut ArtworkCache,
     force: bool,
 ) -> ArtworkPaths {
+    cache.reload_if_changed();
     let now = now_unix();
     let old = cache
         .get(&game.id)
@@ -191,11 +231,17 @@ pub fn fetch_artwork(
     // SteamGridDB, when configured, only fills what Steam could not provide.
     match crate::providers::steam_assets(game) {
         Ok(assets) => {
-            if let Some(url) = assets.hero.as_deref() {
-                paths.hero = download_url(url, &dir, "hero", paths.hero.as_deref());
+            // Only fill empty slots: an existing file may be a manual pick
+            // from the asset manager, which must never be overwritten here.
+            if paths.hero.is_none()
+                && let Some(url) = assets.hero.as_deref()
+            {
+                paths.hero = download_url(url, &dir, "hero");
             }
-            if let Some(url) = assets.logo.as_deref() {
-                paths.logo = download_url(url, &dir, "logo", paths.logo.as_deref());
+            if paths.logo.is_none()
+                && let Some(url) = assets.logo.as_deref()
+            {
+                paths.logo = download_url(url, &dir, "logo");
             }
         }
         Err(error) if error.is_missing() => {}
@@ -239,7 +285,7 @@ pub fn fetch_artwork(
         // asset must not leave the slot empty when the next one works.
         if paths.hero.is_none() {
             for asset in ranked_by(&lists.heroes, hero_rank) {
-                if let Some(path) = download_asset(&client, asset, &dir, "hero", None) {
+                if let Some(path) = download_asset(&client, asset, &dir, "hero") {
                     paths.hero = Some(path);
                     break;
                 }
@@ -247,7 +293,7 @@ pub fn fetch_artwork(
         }
         if paths.logo.is_none() {
             for asset in ranked_by(&lists.logos, logo_rank) {
-                if let Some(path) = download_asset(&client, asset, &dir, "logo", None) {
+                if let Some(path) = download_asset(&client, asset, &dir, "logo") {
                     paths.logo = Some(path);
                     break;
                 }
@@ -255,7 +301,7 @@ pub fn fetch_artwork(
         }
         if paths.icon.is_none() {
             for asset in ranked_by(&lists.icons, icon_rank) {
-                if let Some(path) = download_asset(&client, asset, &dir, "icon", None) {
+                if let Some(path) = download_asset(&client, asset, &dir, "icon") {
                     paths.icon = Some(path);
                     break;
                 }
@@ -274,7 +320,9 @@ pub fn fetch_artwork(
             failed,
         },
     );
-    if let Err(error) = cache.save() {
+    if !cache.deferred
+        && let Err(error) = cache.save()
+    {
         tracing::warn!("could not save artwork cache: {error}");
     }
     paths
@@ -387,58 +435,43 @@ fn choose_logo(assets: &[Asset]) -> Option<&Asset> {
     ranked_by(assets, logo_rank).into_iter().next()
 }
 
-fn download_asset(
-    client: &SgdbClient,
-    asset: &Asset,
-    dir: &Path,
-    stem: &str,
-    previous: Option<&Path>,
-) -> Option<PathBuf> {
+fn download_asset(client: &SgdbClient, asset: &Asset, dir: &Path, stem: &str) -> Option<PathBuf> {
     let bytes = match client.download(&asset.url) {
         Ok(bytes) if !bytes.is_empty() => bytes,
-        Ok(_) => return previous.map(Path::to_path_buf),
+        Ok(_) => return None,
         Err(error) => {
             tracing::warn!("artwork download failed for {stem}: {error}");
-            return previous.map(Path::to_path_buf);
+            return None;
         }
     };
-    let Some(extension) = sniff_image_extension(&bytes) else {
-        tracing::warn!("artwork {stem} is not a supported image");
-        return previous.map(Path::to_path_buf);
-    };
-    if fs::create_dir_all(dir).is_err() {
-        return previous.map(Path::to_path_buf);
-    }
-    let path = dir.join(format!("{stem}.{extension}"));
-    if let Err(error) = write_atomic(&path, &bytes, false) {
-        tracing::warn!("could not store artwork {stem}: {error}");
-        return previous.map(Path::to_path_buf);
-    }
-    prune_variants(dir, stem, &path);
-    Some(path)
+    store_image(dir, stem, &bytes)
 }
 
 /// Downloads one artwork URL from a keyless source (Steam).
-fn download_url(url: &str, dir: &Path, stem: &str, previous: Option<&Path>) -> Option<PathBuf> {
+fn download_url(url: &str, dir: &Path, stem: &str) -> Option<PathBuf> {
     let bytes = match crate::providers::fetch_image(url) {
         Ok(bytes) if !bytes.is_empty() => bytes,
-        Ok(_) => return previous.map(Path::to_path_buf),
+        Ok(_) => return None,
         Err(error) => {
             tracing::warn!("artwork download failed for {stem}: {error}");
-            return previous.map(Path::to_path_buf);
+            return None;
         }
     };
-    let Some(extension) = sniff_image_extension(&bytes) else {
+    store_image(dir, stem, &bytes)
+}
+
+fn store_image(dir: &Path, stem: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let Some(extension) = sniff_image_extension(bytes) else {
         tracing::warn!("artwork {stem} is not a supported image");
-        return previous.map(Path::to_path_buf);
+        return None;
     };
     if fs::create_dir_all(dir).is_err() {
-        return previous.map(Path::to_path_buf);
+        return None;
     }
     let path = dir.join(format!("{stem}.{extension}"));
-    if let Err(error) = write_atomic(&path, &bytes, false) {
+    if let Err(error) = write_atomic(&path, bytes, false) {
         tracing::warn!("could not store artwork {stem}: {error}");
-        return previous.map(Path::to_path_buf);
+        return None;
     }
     prune_variants(dir, stem, &path);
     Some(path)
@@ -511,6 +544,35 @@ mod tests {
         let cache = ArtworkCache::open(&index);
         assert!(cache.get("local:1").is_some());
         assert!(cache.get("local:2").is_some());
+    }
+
+    #[test]
+    fn later_saves_do_not_reapply_stale_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.json");
+        let entry = |sgdb_id: u64| ArtworkEntry {
+            sgdb_id: Some(sgdb_id),
+            checked_at: now_unix(),
+            paths: ArtworkPaths::default(),
+            failed: false,
+        };
+        // The long-lived worker and a fresh manager instance.
+        let mut worker = ArtworkCache::open(&index);
+        worker.set("local:1", entry(1));
+        worker.save().unwrap();
+        let mut manager = ArtworkCache::open(&index);
+        manager.set("local:1", entry(2));
+        manager.save().unwrap();
+        // The worker saving another game must not revert local:1 to its
+        // stale in-memory copy.
+        worker.set("local:2", entry(3));
+        worker.save().unwrap();
+        let reopened = ArtworkCache::open(&index);
+        assert_eq!(reopened.get("local:1").unwrap().sgdb_id, Some(2));
+        assert_eq!(reopened.get("local:2").unwrap().sgdb_id, Some(3));
+        // And the worker picks the manager's change up without a restart.
+        worker.reload_if_changed();
+        assert_eq!(worker.get("local:1").unwrap().sgdb_id, Some(2));
     }
 
     #[test]

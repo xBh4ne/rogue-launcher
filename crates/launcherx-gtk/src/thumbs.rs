@@ -12,6 +12,7 @@
 //! The originals are never modified: only cached, scaled files reach
 //! `GtkPicture`, and a failed thumbnail falls back to the original.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -42,19 +43,28 @@ struct ThumbRequest {
     height: u32,
 }
 
+type ThumbKey = (CoverTarget, u64, PathBuf, u32, u32);
+
 /// Handle to the thumbnail worker pool. Dropping it stops the workers.
 pub struct ThumbPool {
     tx: MpscSender<ThumbRequest>,
+    /// Requests currently queued or decoding. Pause/resume and reload paths
+    /// often ask for the same tile twice in quick succession; without this
+    /// two workers would decode the identical cover concurrently and race
+    /// on the cache rename.
+    inflight: Arc<Mutex<HashSet<ThumbKey>>>,
 }
 
 impl ThumbPool {
     pub fn start(cache_dir: PathBuf, jobs: Sender) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<ThumbRequest>();
         let rx = Arc::new(Mutex::new(rx));
+        let inflight: Arc<Mutex<HashSet<ThumbKey>>> = Arc::new(Mutex::new(HashSet::new()));
         for _ in 0..WORKERS {
             let rx = rx.clone();
             let jobs = jobs.clone();
             let cache_dir = cache_dir.clone();
+            let inflight = inflight.clone();
             std::thread::Builder::new()
                 .name("launcherx-thumb".into())
                 .spawn(move || {
@@ -80,15 +90,24 @@ impl ThumbPool {
                             );
                         }
                         let _ = jobs.send(Job::CoverThumb {
-                            target: request.target,
+                            target: request.target.clone(),
                             generation: request.generation,
                             path,
                         });
+                        if let Ok(mut set) = inflight.lock() {
+                            set.remove(&(
+                                request.target,
+                                request.generation,
+                                request.source.clone(),
+                                request.width,
+                                request.height,
+                            ));
+                        }
                     }
                 })
                 .ok();
         }
-        Self { tx }
+        Self { tx, inflight }
     }
 
     pub fn request(
@@ -99,13 +118,34 @@ impl ThumbPool {
         width: u32,
         height: u32,
     ) {
-        let _ = self.tx.send(ThumbRequest {
-            target,
+        let width = width.max(1);
+        let height = height.max(1);
+        let key: ThumbKey = (
+            target.clone(),
             generation,
-            source: source.to_path_buf(),
-            width: width.max(1),
-            height: height.max(1),
-        });
+            source.to_path_buf(),
+            width,
+            height,
+        );
+        if let Ok(mut set) = self.inflight.lock()
+            && !set.insert(key.clone())
+        {
+            return;
+        }
+        if self
+            .tx
+            .send(ThumbRequest {
+                target,
+                generation,
+                source: source.to_path_buf(),
+                width,
+                height,
+            })
+            .is_err()
+            && let Ok(mut set) = self.inflight.lock()
+        {
+            set.remove(&key);
+        }
     }
 }
 

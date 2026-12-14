@@ -167,7 +167,11 @@ fn read_installations(log: &Path) -> Result<BTreeMap<String, Installation>, Stri
     let file = fs::File::open(log).map_err(|error| error.to_string())?;
     let mut installations = BTreeMap::new();
     for line in BufReader::new(file).lines() {
-        let line = line.map_err(|error| error.to_string())?;
+        // One corrupt line (a crash mid-append, invalid UTF-8) must not make
+        // every Epic game disappear: skip it like malformed JSON below.
+        let Ok(line) = line else {
+            continue;
+        };
         if line.trim().is_empty() {
             continue;
         }

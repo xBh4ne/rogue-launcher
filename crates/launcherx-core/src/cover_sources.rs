@@ -7,7 +7,7 @@
 //! passes do not hammer the providers, but an explicit refresh always bypasses
 //! the negative cache. Errors are never cached: they must be retried.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -60,6 +60,11 @@ pub struct CoverSources {
     index: HashMap<String, usize>,
     /// `(modified nano timestamp, length)` of the file this state came from.
     stamp: Option<(u64, u64)>,
+    /// Entries changed locally since the last save/reload; merges replay
+    /// only these onto the current file so concurrent writers (the update
+    /// worker and manual picks) never clobber each other.
+    dirty: HashSet<String>,
+    removed: HashSet<String>,
 }
 
 impl CoverSources {
@@ -70,7 +75,7 @@ impl CoverSources {
             .as_deref()
             .and_then(|text| serde_json::from_str::<Vec<CoverSource>>(text).ok())
             .unwrap_or_default();
-        let stamp = file_stamp(&path);
+        let stamp = crate::util::file_stamp(&path);
         Self::from_entries(path, entries, stamp)
     }
 
@@ -85,16 +90,55 @@ impl CoverSources {
             entries,
             index,
             stamp,
+            dirty: HashSet::new(),
+            removed: HashSet::new(),
         }
     }
 
     /// Reloads from disk only when another writer (the cover manager)
     /// changed the file. Avoids re-reading and re-parsing the whole cache for
-    /// every download of a long cover update.
+    /// every download of a long cover update. Unsaved local changes are kept
+    /// on top of the disk state.
     pub fn reload_if_changed(&mut self) {
-        if file_stamp(&self.path) != self.stamp {
-            *self = Self::open(self.path.clone());
+        if crate::util::file_stamp(&self.path) == self.stamp {
+            return;
         }
+        let disk = Self::open(self.path.clone());
+        let merged = self.overlay_changes(disk.entries);
+        let dirty = std::mem::take(&mut self.dirty);
+        let removed = std::mem::take(&mut self.removed);
+        let mut fresh = Self::from_entries(self.path.clone(), merged, disk.stamp);
+        fresh.dirty = dirty;
+        fresh.removed = removed;
+        *self = fresh;
+    }
+
+    /// Disk entries with this instance's unsaved removals and records applied
+    /// on top, in disk order (new entries appended).
+    fn overlay_changes(&self, disk_entries: Vec<CoverSource>) -> Vec<CoverSource> {
+        let mut merged: Vec<CoverSource> = disk_entries
+            .into_iter()
+            .filter(|entry| !self.removed.contains(&entry.game_id))
+            .collect();
+        let mut positions: HashMap<String, usize> = merged
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.game_id.clone(), position))
+            .collect();
+        for entry in self
+            .entries
+            .iter()
+            .filter(|entry| self.dirty.contains(&entry.game_id))
+        {
+            match positions.get(&entry.game_id) {
+                Some(&position) => merged[position] = entry.clone(),
+                None => {
+                    positions.insert(entry.game_id.clone(), merged.len());
+                    merged.push(entry.clone());
+                }
+            }
+        }
+        merged
     }
 
     pub fn get(&self, game_id: &str) -> Option<&CoverSource> {
@@ -104,6 +148,8 @@ impl CoverSources {
     }
 
     pub fn record(&mut self, source: CoverSource) {
+        self.removed.remove(&source.game_id);
+        self.dirty.insert(source.game_id.clone());
         match self.index.get(&source.game_id) {
             Some(&position) => self.entries[position] = source,
             None => {
@@ -115,6 +161,8 @@ impl CoverSources {
     }
 
     pub fn remove(&mut self, game_id: &str) {
+        self.dirty.remove(game_id);
+        self.removed.insert(game_id.to_string());
         let Some(position) = self.index.remove(game_id) else {
             return;
         };
@@ -132,10 +180,18 @@ impl CoverSources {
     }
 
     pub fn save(&mut self) -> std::io::Result<()> {
-        let bytes = serde_json::to_vec(&self.entries)
+        if self.dirty.is_empty() && self.removed.is_empty() {
+            return Ok(());
+        }
+        // Merge onto the current file so a concurrent writer's entries
+        // (e.g. a manual pick) are never overwritten by this stale copy.
+        let disk = Self::open(self.path.clone());
+        let merged = self.overlay_changes(disk.entries);
+        let bytes = serde_json::to_vec(&merged)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
         write_atomic(&self.path, &bytes, false)?;
-        self.stamp = file_stamp(&self.path);
+        let stamp = crate::util::file_stamp(&self.path);
+        *self = Self::from_entries(self.path.clone(), merged, stamp);
         Ok(())
     }
 
@@ -281,36 +337,6 @@ pub fn sources_file(dirs: &crate::paths::AppDirs) -> PathBuf {
     dirs.data_dir.join("cover_sources.json")
 }
 
-fn file_stamp(path: &Path) -> Option<(u64, u64)> {
-    let meta = fs::metadata(path).ok()?;
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or(0);
-    Some((modified, meta.len()))
-}
-
-pub fn record_download(
-    dirs: &crate::paths::AppDirs,
-    game_id: &str,
-    provider: ProviderKind,
-    original_url: &str,
-    local_path: &Path,
-    resource_id: &str,
-) {
-    let mut sources = CoverSources::open(sources_file(dirs));
-    sources.record_found(game_id, provider, original_url, local_path, resource_id);
-    let _ = sources.save();
-}
-
-pub fn record_outcome(dirs: &crate::paths::AppDirs, game_id: &str, outcome: CoverOutcome) {
-    let mut sources = CoverSources::open(sources_file(dirs));
-    sources.record_missing(game_id, outcome);
-    let _ = sources.save();
-}
-
 pub fn record_manual(dirs: &crate::paths::AppDirs, game_id: &str, local_path: &Path) {
     record_manual_from(dirs, game_id, ProviderKind::SteamGridDb, local_path);
 }
@@ -388,6 +414,38 @@ mod tests {
         assert!(sources.get("game:1").is_none());
         assert!(sources.get("game:2").is_some());
         assert_eq!(sources.entries().len(), 1);
+    }
+
+    #[test]
+    fn concurrent_writers_do_not_lose_each_others_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cover_sources.json");
+        let cover = dir.path().join("cover.jpg");
+        std::fs::write(&cover, b"x").unwrap();
+        // Both instances opened before either saves (update worker + a
+        // manual pick landing on its own thread).
+        let mut worker = CoverSources::open(&path);
+        let mut picker = CoverSources::open(&path);
+        picker.record_manual("game:1", &cover);
+        picker.save().unwrap();
+        worker.record_found(
+            "game:2",
+            ProviderKind::Steam,
+            "https://example.invalid/x.jpg",
+            &cover,
+            "2",
+        );
+        worker.save().unwrap();
+        let check = CoverSources::open(&path);
+        assert!(check.is_manual("game:1"));
+        assert!(check.get("game:2").is_some());
+
+        // Removals merge the same way.
+        worker.remove("game:2");
+        worker.save().unwrap();
+        let check = CoverSources::open(&path);
+        assert!(check.is_manual("game:1"));
+        assert!(check.get("game:2").is_none());
     }
 
     #[test]

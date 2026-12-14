@@ -22,7 +22,7 @@ use thiserror::Error;
 use crate::cover_search::{MATCH_THRESHOLD, match_score, normalize, search_variants};
 use crate::covers;
 use crate::model::Game;
-use crate::sgdb::{GridType, SgdbClient, SgdbError};
+use crate::sgdb::{Grid, GridType, SgdbClient, SgdbError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -528,12 +528,68 @@ fn resolved_grid_kind(requested: GridType, grids_empty: bool) -> GridType {
     }
 }
 
+fn pick_grid(grids: &[Grid]) -> Option<&Grid> {
+    grids
+        .iter()
+        .filter(|grid| grid.height > grid.width && !grid.url.is_empty())
+        .max_by_key(|grid| (grid.width as u64) * (grid.height as u64))
+        .or_else(|| grids.iter().find(|grid| !grid.url.is_empty()))
+}
+
+fn sgdb_candidate(title: String, grid: Grid, kind: GridType) -> CoverCandidate {
+    CoverCandidate {
+        url: grid.url,
+        kind,
+        provider: ProviderKind::SteamGridDb,
+        resource_id: grid.id.to_string(),
+        title,
+        width: grid.width,
+        height: grid.height,
+    }
+}
+
+/// Grids for a known Steam app id, including the animated -> static fallback.
+fn sgdb_grids_by_steam(
+    client: &SgdbClient,
+    app_id: &str,
+    grid_kind: GridType,
+) -> Result<Option<(Grid, GridType)>, SgdbError> {
+    let grids = client.grids_for_steam(app_id, grid_kind)?;
+    let resolved = resolved_grid_kind(grid_kind, grids.is_empty());
+    let (grids, grid_kind) = if resolved != grid_kind {
+        (client.grids_for_steam(app_id, resolved)?, resolved)
+    } else {
+        (grids, grid_kind)
+    };
+    Ok(pick_grid(&grids).cloned().map(|grid| (grid, grid_kind)))
+}
+
 fn fetch_sgdb(
     game: &Game,
     cfg: &ProviderConfig,
     grid_kind: GridType,
 ) -> Result<CoverCandidate, ProviderError> {
     let client = SgdbClient::new(cfg.api_key.trim());
+    // Direct Steam lookup skips the title search request (one fewer round
+    // trip) and cannot pick a wrong title for Steam imports and online-fix
+    // games that know their real app id. Fall back to the title search when
+    // SteamGridDB has no entry under that app id.
+    if let Some(app_id) = steam_known_app_id(game) {
+        match sgdb_grids_by_steam(&client, &app_id, grid_kind) {
+            Ok(Some((grid, kind))) => {
+                tracing::debug!(
+                    "SteamGridDB: steam app_id={} game={:?} grid={} kind={}",
+                    app_id,
+                    game.name,
+                    grid.id,
+                    kind.api_value()
+                );
+                return Ok(sgdb_candidate(game.name.clone(), grid, kind));
+            }
+            Ok(None) | Err(SgdbError::Api { status: 404, .. }) => {}
+            Err(error) => return Err(map_sgdb(error)),
+        }
+    }
     let mut last_missing = ProviderError::NotFound;
     for variant in search_variants(&game.name).into_iter().take(5) {
         let matches = client.search(&variant).map_err(map_sgdb)?;
@@ -567,24 +623,11 @@ fn fetch_sgdb(
             grids.len(),
             grid_kind.api_value()
         );
-        let grid = grids
-            .iter()
-            .filter(|grid| grid.height > grid.width && !grid.url.is_empty())
-            .max_by_key(|grid| (grid.width as u64) * (grid.height as u64))
-            .or_else(|| grids.iter().find(|grid| !grid.url.is_empty()));
-        let Some(grid) = grid else {
+        let Some(grid) = pick_grid(&grids) else {
             last_missing = ProviderError::NoCover;
             continue;
         };
-        return Ok(CoverCandidate {
-            url: grid.url.clone(),
-            kind: grid_kind,
-            provider: ProviderKind::SteamGridDb,
-            resource_id: grid.id.to_string(),
-            title: best.name.clone(),
-            width: grid.width,
-            height: grid.height,
-        });
+        return Ok(sgdb_candidate(best.name.clone(), grid.clone(), grid_kind));
     }
     Err(last_missing)
 }
@@ -1243,17 +1286,20 @@ pub struct SteamAssets {
     pub icon: Option<String>,
 }
 
-/// Steam app id when the game was imported from Steam.
-fn steam_known_app_id(game: &Game) -> Option<String> {
-    if game.source != crate::model::Source::Steam {
-        return None;
-    }
-    let id = game.app_id.as_deref().unwrap_or_default().trim();
-    if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
-        Some(id.to_string())
-    } else {
-        None
-    }
+fn numeric_app_id(value: &str) -> Option<String> {
+    let id = value.trim();
+    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())).then(|| id.to_string())
+}
+
+/// Steam app id when the game carries one: Steam imports have it in `app_id`,
+/// local and Epic online-fix imports know the real app id from the fix files.
+pub fn steam_known_app_id(game: &Game) -> Option<String> {
+    game.app_id.as_deref().and_then(numeric_app_id).or_else(|| {
+        game.meta
+            .get("onlinefix_app_id")
+            .and_then(|value| value.as_str())
+            .and_then(numeric_app_id)
+    })
 }
 
 /// Portrait capsule URLs for an app id, best (and smallest) first.
@@ -1331,16 +1377,21 @@ fn steam_search(query: &str) -> Result<Vec<(String, String)>, ProviderError> {
 }
 
 /// True when the CDN really serves an image at this URL. Some delisted apps
-/// answer 200 with an empty body, so the content type is checked too.
-fn steam_image_exists(url: &str) -> Result<bool, ProviderError> {
-    let response = agent()
-        .head(url)
-        .header("Accept", "image/*")
-        .call()
-        .map_err(classify_ureq)?;
+/// answer 200 with an empty body, so the content type is checked too. A
+/// transport error is reported as "not proven" instead of aborting the
+/// caller: the next candidate (or the store-asset fallback) may still work,
+/// and the eventual download re-validates the payload anyway.
+fn steam_image_exists(url: &str) -> bool {
+    let response = match agent().head(url).header("Accept", "image/*").call() {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::debug!("Steam HEAD {url} failed: {}", classify_ureq(error));
+            return false;
+        }
+    };
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        return Ok(false);
+        return false;
     }
     let content_type = response
         .headers()
@@ -1348,7 +1399,7 @@ fn steam_image_exists(url: &str) -> Result<bool, ProviderError> {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    Ok(content_type.starts_with("image/"))
+    content_type.starts_with("image/")
 }
 
 /// Resolves the Steam app id for a game: directly for Steam imports, by title
@@ -1437,7 +1488,7 @@ pub fn fetch_image(url: &str) -> Result<Vec<u8>, ProviderError> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err(ProviderError::ImageUrl(url.to_string()));
     }
-    let mut response = agent()
+    let mut response = crate::net::download_agent()
         .get(url)
         .header("Accept", "image/*")
         .call()
@@ -1485,28 +1536,44 @@ fn fetch_steam(game: &Game) -> Result<CoverCandidate, ProviderError> {
     }
 
     for (app_id, mut title) in matches.into_iter().take(4) {
-        for url in steam_cover_urls(&app_id) {
-            if steam_image_exists(&url)? {
-                tracing::debug!("Steam: selected appid={app_id} title={title:?} image={url}");
-                return Ok(CoverCandidate {
-                    url,
-                    kind: GridType::Static,
-                    provider: ProviderKind::Steam,
-                    resource_id: app_id,
-                    title,
-                    width: 600,
-                    height: 900,
-                });
-            }
+        let urls = steam_cover_urls(&app_id);
+        let candidate = |url: String, title: String| CoverCandidate {
+            url,
+            kind: GridType::Static,
+            provider: ProviderKind::Steam,
+            resource_id: app_id.clone(),
+            title,
+            width: 600,
+            height: 900,
+        };
+        if steam_image_exists(&urls[0]) {
+            tracing::debug!(
+                "Steam: selected appid={app_id} title={title:?} image={}",
+                urls[0]
+            );
+            return Ok(candidate(urls[0].clone(), title));
         }
-        // Newer apps only publish their assets under a hashed store path, so
-        // the predictable CDN names above answer 404. The store entry knows
-        // the real file name, which is what PEAK and other recent releases
-        // need.
-        if let Some((name, url)) = steam_browse_assets(&app_id)
-            .ok()
-            .and_then(|assets| assets.cover.map(|cover| (assets.name, cover)))
-            && steam_image_exists(&url)?
+        // Newer apps often lack the predictable CDN capsule and only publish
+        // a hashed store asset. Probe the 2x capsule and the store entry at
+        // the same time so the two round trips overlap; use the 2x URL first
+        // to preserve the original preference order.
+        let (has_large, browse) = std::thread::scope(|scope| {
+            let large = scope.spawn(|| steam_image_exists(&urls[1]));
+            let browse = steam_browse_assets(&app_id).ok();
+            (large.join().unwrap_or(false), browse)
+        });
+        if has_large {
+            tracing::debug!(
+                "Steam: selected appid={app_id} title={title:?} image={}",
+                urls[1]
+            );
+            return Ok(candidate(urls[1].clone(), title));
+        }
+        // The store entry knows the real file name, which is what PEAK and
+        // other recent releases need.
+        if let Some((name, url)) =
+            browse.and_then(|assets| assets.cover.map(|cover| (assets.name, cover)))
+            && steam_image_exists(&url)
         {
             if !name.is_empty() {
                 title = name;
@@ -1514,15 +1581,7 @@ fn fetch_steam(game: &Game) -> Result<CoverCandidate, ProviderError> {
             tracing::debug!(
                 "Steam: selected appid={app_id} title={title:?} image={url} (store asset)"
             );
-            return Ok(CoverCandidate {
-                url,
-                kind: GridType::Static,
-                provider: ProviderKind::Steam,
-                resource_id: app_id,
-                title,
-                width: 600,
-                height: 900,
-            });
+            return Ok(candidate(url, title));
         }
     }
     if steam_known_app_id(game).is_some() {
@@ -2017,7 +2076,7 @@ pub fn download_candidate(
         return Err(ProviderError::ImageUrl(candidate.url.clone()));
     }
     let started = Instant::now();
-    let mut response = agent()
+    let mut response = crate::net::download_agent()
         .get(&candidate.url)
         .header("Accept", "image/*")
         .call()
@@ -2155,6 +2214,22 @@ mod tests {
             crate::model::LaunchMode::Native,
         );
         assert_eq!(steam_known_app_id(&local), None);
+
+        // Local online-fix games store the real app id; Epic online-fix games
+        // keep it in metadata while `app_id` is the Epic app name.
+        let mut fixed = local.clone();
+        fixed.app_id = Some("730".into());
+        assert_eq!(steam_known_app_id(&fixed).as_deref(), Some("730"));
+        let mut epic = Game::new(
+            "epic:1",
+            "Dota 2",
+            crate::model::Source::Epic,
+            crate::model::LaunchMode::Umu,
+        );
+        epic.app_id = Some("dota2".into());
+        epic.meta
+            .insert("onlinefix_app_id".into(), serde_json::json!("570"));
+        assert_eq!(steam_known_app_id(&epic).as_deref(), Some("570"));
 
         // Non-numeric ids from a broken manifest are ignored.
         let mut broken = game.clone();

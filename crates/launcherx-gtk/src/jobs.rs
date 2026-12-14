@@ -50,7 +50,7 @@ pub struct CoverSummary {
 }
 
 /// Which view requested a cover thumbnail.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CoverTarget {
     /// Grid tile, identified by game id.
     Grid(String),
@@ -99,11 +99,10 @@ pub enum Job {
         generation: u64,
         path: Option<PathBuf>,
     },
-    /// Two colours sampled from a cover plus the per-game Big Picture palette.
+    /// Per-game Big Picture palette sampled from its cover.
     CoverColors {
         game_id: String,
         generation: u64,
-        colors: Option<(u32, u32)>,
         palette: Option<crate::dynamic_theme::Palette>,
     },
     /// SteamGridDB hero/logo/icon assets were resolved (or failed).

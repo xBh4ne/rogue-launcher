@@ -50,8 +50,10 @@ package() {
     "$pkgdir/usr/share/rogue-launcher/winetricks"
   install -Dm644 third_party/winetricks/COPYING \
     "$pkgdir/usr/share/rogue-launcher/winetricks-COPYING"
-  install -Dm644 assets/fonts/Nunito-Variable.ttf \
-    "$pkgdir/usr/share/rogue-launcher/fonts/Nunito-Variable.ttf"
+  for font in assets/fonts/GoogleSans-*.ttf; do
+    install -Dm644 "$font" \
+      "$pkgdir/usr/share/rogue-launcher/fonts/$(basename "$font")"
+  done
   install -Dm644 assets/fonts/OFL.txt \
     "$pkgdir/usr/share/rogue-launcher/fonts/OFL.txt"
   install -Dm644 LICENSE \

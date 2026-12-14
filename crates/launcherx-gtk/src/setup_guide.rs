@@ -574,11 +574,15 @@ pub(crate) fn show(ui: Rc<Ui>) {
     let next_action: Rc<dyn Fn()> = {
         let go = go.clone();
         let page = page.clone();
-        let window = window.clone();
+        // Weak: the buttons calling this live inside the window, so a strong
+        // capture would cycle the whole window tree after closing.
+        let window = window.downgrade();
         Rc::new(move || {
             let index = page.get();
             if index + 1 >= TOTAL_PAGES {
-                window.close();
+                if let Some(window) = window.upgrade() {
+                    window.close();
+                }
             } else {
                 go(index + 1);
             }
@@ -604,9 +608,11 @@ pub(crate) fn show(ui: Rc<Ui>) {
         back.connect_clicked(move |_| action());
     }
     {
-        let window = window.clone();
+        let window = window.downgrade();
         skip.connect_clicked(move |_| {
-            window.close();
+            if let Some(window) = window.upgrade() {
+                window.close();
+            }
         });
     }
     {

@@ -102,15 +102,11 @@ fn spawn_worker(cache_dir: PathBuf, jobs: Sender, kind: Kind) -> MpscSender<Requ
                         generation: request.generation,
                         path: ensure_home_blur(&cache_dir, &request.source),
                     },
-                    Kind::Palette => {
-                        let (colors, palette) = cover_theme(&request.source);
-                        Job::CoverColors {
-                            game_id: request.game_id,
-                            generation: request.generation,
-                            colors,
-                            palette,
-                        }
-                    }
+                    Kind::Palette => Job::CoverColors {
+                        game_id: request.game_id,
+                        generation: request.generation,
+                        palette: cover_theme(&request.source),
+                    },
                 };
                 if jobs.send(job).is_err() {
                     return;
@@ -207,64 +203,16 @@ pub fn prune(cache_dir: &Path) {
     }
 }
 
-/// Decodes a cover once and derives both the Library gradient and the
-/// per-game Big Picture palette. This runs on the palette worker.
-fn cover_theme(source: &Path) -> (Option<(u32, u32)>, Option<Palette>) {
-    let Ok(reader) = image::ImageReader::open(source) else {
-        return (None, None);
-    };
-    let Ok(reader) = reader.with_guessed_format() else {
-        return (None, None);
-    };
-    let Ok(image) = reader.decode() else {
-        return (None, None);
-    };
-    let colors = cover_colors(&image);
-    let palette = Palette::from_image(&image);
-    (colors, palette)
-}
-
-/// Average colour of the top and bottom thirds of a cover, as `0xRRGGBB`.
-/// Library uses them for a flat two-stop gradient instead of the blurred cover.
-fn cover_colors(image: &DynamicImage) -> Option<(u32, u32)> {
-    let small = image.resize_exact(32, 48, FilterType::Triangle).to_rgb8();
-    let (width, height) = small.dimensions();
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let band = |top: u32, bottom: u32| -> u32 {
-        let mut sums = [0u64; 3];
-        let mut count = 0u64;
-        for y in top..bottom.min(height) {
-            for x in 0..width {
-                let pixel = small.get_pixel(x, y);
-                for channel in 0..3 {
-                    sums[channel] += pixel[channel] as u64;
-                }
-                count += 1;
-            }
-        }
-        let count = count.max(1);
-        let average = [
-            (sums[0] / count) as f64,
-            (sums[1] / count) as f64,
-            (sums[2] / count) as f64,
-        ];
-        let gray = (average[0] + average[1] + average[2]) / 3.0;
-        let mut rgb = [0u8; 3];
-        for channel in 0..3 {
-            // Lift and saturate a little: the dim layer sits above this one and
-            // would otherwise flatten the hue into a muddy gray.
-            let value = (gray + (average[channel] - gray) * 1.18) * 1.28;
-            rgb[channel] = value.round().clamp(0.0, 255.0) as u8;
-        }
-        ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32
-    };
-    let third = height / 3;
-    if third == 0 {
-        return None;
-    }
-    Some((band(0, third), band(height - third, height)))
+/// Decodes a cover once and derives the per-game Big Picture palette.
+/// This runs on the palette worker.
+fn cover_theme(source: &Path) -> Option<Palette> {
+    let image = image::ImageReader::open(source)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    Palette::from_image(&image)
 }
 
 fn ensure_backdrop(cache_dir: &Path, source: &Path) -> Option<PathBuf> {

@@ -327,14 +327,15 @@ impl Library {
     /// `prune_missing_local` owns that case (deleted folders are pruned,
     /// unmounted drives are kept). Returns `(newly hidden, newly shown)`.
     pub fn sync_local_visibility(&mut self, roots: &[PathBuf]) -> (usize, usize) {
-        let mut prefixes: Vec<PathBuf> = Vec::with_capacity(roots.len() * 2);
-        for root in roots {
-            prefixes.push(root.clone());
-            let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
-            if !prefixes.contains(&canonical) {
-                prefixes.push(canonical);
-            }
-        }
+        // Stored game roots are canonical by construction (the importer
+        // canonicalizes), so a lexical check against the canonicalized
+        // configured roots decides almost every game without a per-game
+        // `realpath` at startup. Only a visible game that matches nothing
+        // lexically (a legacy non-canonical stored root) pays for one.
+        let canonical_roots: Vec<PathBuf> = roots
+            .iter()
+            .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
+            .collect();
         let mut newly_hidden = 0;
         let mut newly_shown = 0;
         for game in &mut self.file.games {
@@ -347,10 +348,18 @@ impl Library {
             if !root.is_dir() {
                 continue;
             }
-            let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
-            let under_root = prefixes
+            let mut under_root = roots
                 .iter()
-                .any(|prefix| root.starts_with(prefix) || canonical.starts_with(prefix));
+                .chain(canonical_roots.iter())
+                .any(|prefix| root.starts_with(prefix));
+            if !under_root
+                && !game.hidden
+                && let Ok(canonical) = root.canonicalize()
+            {
+                under_root = canonical_roots
+                    .iter()
+                    .any(|prefix| canonical.starts_with(prefix));
+            }
             if under_root && game.hidden {
                 game.hidden = false;
                 newly_shown += 1;

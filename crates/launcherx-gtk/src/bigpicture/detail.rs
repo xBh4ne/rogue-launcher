@@ -13,6 +13,7 @@ use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::i18n::{self, Lang};
 use launcherx_core::model::Game;
 
+use crate::app::GameStatus;
 use crate::gamepad::Direction;
 use crate::jobs::CoverTarget;
 
@@ -42,6 +43,11 @@ pub(crate) struct Detail {
     added_info: gtk::Label,
     status: gtk::Label,
     status_visible: Cell<bool>,
+    /// Last GameStatus applied by update_status; the 60 s guard tick (and
+    /// repeated slow ticks) skip all label/CSS churn while it is unchanged.
+    /// This also preserves a custom launch label (e.g. winetricks progress)
+    /// written by set_play_status between ticks.
+    last_status: Cell<Option<GameStatus>>,
     status_fade: RefCell<Option<adw::TimedAnimation>>,
     source_badge: gtk::Label,
     platform_badge: gtk::Label,
@@ -288,6 +294,7 @@ impl Detail {
             added_info,
             status,
             status_visible: Cell::new(false),
+            last_status: Cell::new(None),
             status_fade: RefCell::new(None),
             source_badge,
             platform_badge,
@@ -553,12 +560,20 @@ impl Detail {
         let Some(id) = self.current_id() else {
             return false;
         };
-        let Some(game) = bp.ui.state.borrow().library.game(&id).cloned() else {
-            self.clear();
-            return false;
+        let last_played = {
+            let state = bp.ui.state.borrow();
+            let Some(game) = state.library.game(&id) else {
+                self.clear();
+                return false;
+            };
+            game.last_played
         };
-        let lang = bp.lang();
         let current = bp.ui.game_status(&id);
+        if self.last_status.get() == Some(current) {
+            return true;
+        }
+        self.last_status.set(Some(current));
+        let lang = bp.lang();
         let visual = status::visual(lang, current);
         for class in status::CLASSES {
             self.status.remove_css_class(class);
@@ -584,7 +599,7 @@ impl Detail {
         self.play.set_sensitive(visual.play_enabled);
         if visual.idle {
             self.last_info
-                .set_label(&match format_timestamp(game.last_played, lang) {
+                .set_label(&match format_timestamp(last_played, lang) {
                     Some(date) => date,
                     None => i18n::tr(lang, "bp_never_played").to_string(),
                 });
@@ -668,6 +683,7 @@ impl Detail {
         self.added_info.set_label("");
         self.status.set_visible(false);
         self.status_visible.set(false);
+        self.last_status.set(None);
         stop_animation(&self.status_fade);
         self.status.set_opacity(1.0);
         self.cover.set_paintable(None::<&gtk::gdk::Texture>);

@@ -18,6 +18,8 @@ pub enum VdfError {
     UnexpectedClose(usize),
     #[error("expected a key, found a closing brace at token {0}")]
     ExpectedKey(usize),
+    #[error("nesting deeper than {0} levels at token {1}")]
+    TooDeep(usize, usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,10 +75,14 @@ enum Token {
     Close,
 }
 
+/// Real Steam files nest at most a handful of levels; anything deeper is a
+/// corrupt or hand-made file, and recursing on it could overflow the stack.
+const MAX_DEPTH: usize = 64;
+
 pub fn parse(input: &str) -> Result<KeyValues, VdfError> {
     let tokens = tokenize(input);
     let mut index = 0;
-    let values = parse_object(&tokens, &mut index, true)?;
+    let values = parse_object(&tokens, &mut index, true, 0)?;
     Ok(values)
 }
 
@@ -84,6 +90,7 @@ fn parse_object(
     tokens: &[Token],
     index: &mut usize,
     top_level: bool,
+    depth: usize,
 ) -> Result<KeyValues, VdfError> {
     let mut map = BTreeMap::new();
     loop {
@@ -111,8 +118,11 @@ fn parse_object(
                         *index += 1;
                     }
                     Some(Token::Open) => {
+                        if depth >= MAX_DEPTH {
+                            return Err(VdfError::TooDeep(MAX_DEPTH, *index));
+                        }
                         *index += 1;
-                        let value = parse_object(tokens, index, false)?;
+                        let value = parse_object(tokens, index, false, depth + 1)?;
                         map.insert(key, Value::Obj(value));
                     }
                     Some(Token::Close) => {
@@ -246,6 +256,19 @@ mod tests {
         let state = parsed.obj_ci("AppState").unwrap();
         assert_eq!(state.str_ci("name").unwrap(), "Terraria");
         assert_eq!(state.str_ci("installdir").unwrap(), "Terraria");
+    }
+
+    #[test]
+    fn rejects_absurd_nesting_instead_of_overflowing() {
+        let mut text = String::from("root ");
+        for _ in 0..500 {
+            text.push_str("{ \"k\" ");
+        }
+        text.push_str("\"v\"");
+        for _ in 0..500 {
+            text.push('}');
+        }
+        assert!(matches!(parse(&text), Err(VdfError::TooDeep(_, _))));
     }
 
     #[test]

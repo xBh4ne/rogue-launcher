@@ -110,7 +110,14 @@ pub fn import(roots: &[PathBuf]) -> ImportReport {
         // The library root itself may be the game folder. Only accept it when
         // the best candidate is directly inside the root, so a library folder
         // containing several game folders is never mistaken for one game.
-        let root_selection = executables::select_executable(root);
+        // The full walk is only needed when a direct candidate exists at all;
+        // otherwise it would burn its budget across every game folder and
+        // then each folder would be walked again below.
+        let root_selection = if executables::has_direct_executable(root) {
+            executables::select_executable(root)
+        } else {
+            executables::ExecutableSelection::None
+        };
         if let Some(first) = root_selection.first()
             && first.path.parent() == Some(root)
             && let Some(game) = game_from_folder(root, &root_selection)
@@ -348,36 +355,54 @@ fn humanize_executable(stem: &str) -> Option<String> {
 /// noticed even on filesystems where filesystem events never arrive. This
 /// only lists two directory levels; it never walks a game tree.
 pub fn folder_signature(roots: &[PathBuf]) -> u64 {
-    let mut lines: Vec<String> = Vec::new();
+    let mut hash = crate::util::fnv1a_seed();
+    let mut update = |bytes: &[u8]| {
+        hash = crate::util::fnv1a_update(hash, bytes);
+    };
     for root in roots {
-        lines.push(format!("root {}", root.display()));
+        update(b"root\0");
+        update(root.display().to_string().as_bytes());
+        update(b"\n");
         let Ok(entries) = fs::read_dir(root) else {
-            lines.push("missing".into());
+            update(b"missing\n");
             continue;
         };
-        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        // `file_type` comes from the directory entry itself, so listing a
+        // folder costs no extra stat per child.
+        let mut children: Vec<(String, bool, PathBuf)> = entries
+            .flatten()
+            .map(|entry| {
+                let file_type = entry.file_type().ok();
+                let is_dir = file_type.as_ref().is_some_and(|kind| {
+                    kind.is_dir() || (kind.is_symlink() && entry.path().is_dir())
+                });
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    is_dir,
+                    entry.path(),
+                )
+            })
+            .collect();
         children.sort();
-        for child in children {
-            let is_dir = child.is_dir();
-            lines.push(format!(
-                "{} {}",
-                if is_dir { "d" } else { "f" },
-                child.display()
-            ));
-            if is_dir && let Ok(inner) = fs::read_dir(&child) {
+        for (name, is_dir, path) in children {
+            update(if is_dir { b"d " } else { b"f " });
+            update(name.as_bytes());
+            update(b"\n");
+            if is_dir && let Ok(inner) = fs::read_dir(&path) {
                 let mut names: Vec<String> = inner
                     .flatten()
                     .map(|entry| entry.file_name().to_string_lossy().into_owned())
                     .collect();
                 names.sort();
                 for name in names {
-                    lines.push(format!("  {name}"));
+                    update(b"  ");
+                    update(name.as_bytes());
+                    update(b"\n");
                 }
             }
         }
     }
-    lines.sort();
-    u64::from_str_radix(&crate::util::fnv1a_bytes(lines.join("\n").as_bytes()), 16).unwrap_or(0)
+    hash
 }
 
 /// Whether the folders on disk still match the imported local games: a new
@@ -386,11 +411,13 @@ pub fn folder_signature(roots: &[PathBuf]) -> u64 {
 /// are picked up without a manual rescan, while the common case (nothing
 /// changed) costs only listing the configured roots.
 pub fn local_layout_changed(roots: &[PathBuf], games: &[Game]) -> bool {
+    // Stored roots are canonical (the importer canonicalizes), so only the
+    // few configured roots are resolved here; listing a canonical root
+    // yields canonical child paths without per-game `realpath` calls.
     let known: HashSet<PathBuf> = games
         .iter()
         .filter(|game| game.source == Source::Local)
         .filter_map(|game| game.meta_path(meta::ROOT))
-        .map(|root| root.canonicalize().unwrap_or(root))
         .collect();
     for root in roots {
         let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
@@ -398,16 +425,24 @@ pub fn local_layout_changed(roots: &[PathBuf], games: &[Game]) -> bool {
         if known.contains(root) || known.contains(&canonical_root) {
             continue;
         }
-        let Ok(entries) = fs::read_dir(root) else {
+        let Ok(entries) = fs::read_dir(&canonical_root) else {
             continue;
         };
         for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() && !file_type.is_symlink() {
                 continue;
             }
-            let child = entry.path();
-            let canonical_child = child.canonicalize().unwrap_or(child.clone());
-            if !known.contains(&child) && !known.contains(&canonical_child) {
+            let mut child = entry.path();
+            if file_type.is_symlink() {
+                child = child.canonicalize().unwrap_or(child);
+                if !child.is_dir() {
+                    continue;
+                }
+            }
+            if !known.contains(&child) {
                 return true;
             }
         }
@@ -421,16 +456,6 @@ pub fn local_layout_changed(roots: &[PathBuf], games: &[Game]) -> bool {
         }
     }
     false
-}
-
-/// Re-scans a single root and returns only games that were not already known.
-pub fn import_new(
-    roots: &[PathBuf],
-    known_ids: &std::collections::HashSet<String>,
-) -> ImportReport {
-    let mut report = import(roots);
-    report.games.retain(|game| !known_ids.contains(&game.id));
-    report
 }
 
 #[cfg(test)]

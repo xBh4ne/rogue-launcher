@@ -27,11 +27,6 @@ fn persist(ui: &Rc<Ui>) {
     ui.schedule_save_settings();
 }
 
-/// Whether a name/search-title edit should start a new automatic cover search.
-fn cover_refresh_due(name_changed: bool, search_changed: bool, independent_search: bool) -> bool {
-    search_changed || (name_changed && !independent_search)
-}
-
 /// A preferences row with a visible description and an editable value.
 fn described_entry(
     title: &str,
@@ -152,12 +147,63 @@ pub fn prompt_executable_choice(ui: Rc<Ui>, game_id: &str, on_done: impl Fn() + 
         let lang = i18n::resolve(state.settings.language.as_deref());
         (game, root, lang)
     };
-    let mut candidates = local_import::candidates_from_meta(&game);
+    let candidates = local_import::candidates_from_meta(&game);
     if candidates.is_empty()
         && let Some(root) = root.as_ref()
     {
-        candidates = executables::find_executables(root);
+        // Walking a large game tree on the main thread froze the UI right
+        // after a scan; detect on a worker and continue when it lands.
+        let found: std::sync::Arc<std::sync::Mutex<Option<Vec<ExecutableCandidate>>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let worker = found.clone();
+        let thread_root = root.clone();
+        std::thread::spawn(move || {
+            let candidates = executables::find_executables(&thread_root);
+            if let Ok(mut slot) = worker.lock() {
+                *slot = Some(candidates);
+            }
+        });
+        let root = root.clone();
+        let ui_worker = ui.clone();
+        let id = game_id.to_string();
+        let on_done: Rc<dyn Fn()> = Rc::new(on_done);
+        glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+            let candidates = found.lock().ok().and_then(|mut slot| slot.take());
+            let Some(mut candidates) = candidates else {
+                return glib::ControlFlow::Continue;
+            };
+            if candidates.len() <= 1 {
+                if let Some(candidate) = candidates.pop() {
+                    apply_executable_to_library(&ui_worker, &id, &candidate, Some(&root));
+                }
+                on_done();
+                return glib::ControlFlow::Break;
+            }
+            let ui_for_select = ui_worker.clone();
+            let id = id.clone();
+            let root_for_select = root.clone();
+            let on_closed = on_done.clone();
+            open_executable_dialog(
+                ui_worker.clone(),
+                &game.name,
+                Some(&root),
+                candidates,
+                lang,
+                move |candidate| {
+                    apply_executable_to_library(
+                        &ui_for_select,
+                        &id,
+                        &candidate,
+                        Some(&root_for_select),
+                    );
+                },
+                move || on_closed(),
+            );
+            glib::ControlFlow::Break
+        });
+        return;
     }
+    let mut candidates = candidates;
     if candidates.len() <= 1 {
         if let Some(candidate) = candidates.pop() {
             apply_executable_to_library(&ui, game_id, &candidate, root.as_deref());
@@ -204,8 +250,8 @@ fn apply_executable_to_library(
         .or_else(|| candidate.path.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_default();
     local_import::apply_executable(game, &root, candidate);
-    let _ = state.library.save();
     drop(state);
+    ui.schedule_save_library();
     ui.update_tile(game_id);
 }
 
@@ -570,7 +616,6 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         return;
     };
     let proton = state.proton.clone();
-    let dirs = state.dirs.clone();
     let lang = i18n::resolve(state.settings.language.as_deref());
     drop(state);
     ui.pause_animations();
@@ -670,11 +715,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             }
             *exe_value.borrow_mut() = Some(candidate.path.clone());
             if let Some(root) = root.as_ref() {
-                let mut state = ui.state.borrow_mut();
-                if let Some(game) = state.library.game_mut(&game_id) {
-                    local_import::apply_executable(game, root, &candidate);
-                    let _ = state.library.save();
+                {
+                    let mut state = ui.state.borrow_mut();
+                    if let Some(game) = state.library.game_mut(&game_id) {
+                        local_import::apply_executable(game, root, &candidate);
+                    }
                 }
+                ui.schedule_save_library();
             }
             if let Some(save) = holder.borrow().as_ref() {
                 save();
@@ -690,6 +737,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let ui = ui.clone();
         let game_name = game.name.clone();
         let root = root_for_detect.clone();
+        let detect_button = exe_detect.downgrade();
         exe_detect.connect_clicked(move |_| {
             let Some(root) = root.as_ref() else {
                 ui.status_service.notify(
@@ -698,28 +746,62 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
                 );
                 return;
             };
-            let selection = executables::select_executable(root);
-            match selection {
-                ExecutableSelection::Unique(candidate) => apply_detected(candidate),
-                ExecutableSelection::Ambiguous(candidates) => {
-                    let apply = apply_detected.clone();
-                    open_executable_dialog(
-                        ui.clone(),
-                        &game_name,
-                        Some(root),
-                        candidates,
-                        lang,
-                        move |candidate| apply(candidate),
-                        || {},
-                    );
+            // Walking a large game tree froze the editor: detect on a worker
+            // and deliver through a short poll that stops if the dialog (and
+            // its button) is gone.
+            let Some(button) = detect_button.upgrade() else {
+                return;
+            };
+            button.set_sensitive(false);
+            let result: std::sync::Arc<std::sync::Mutex<Option<ExecutableSelection>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(None));
+            let worker = result.clone();
+            let thread_root = root.clone();
+            std::thread::spawn(move || {
+                let selection = executables::select_executable(&thread_root);
+                if let Ok(mut slot) = worker.lock() {
+                    *slot = Some(selection);
                 }
-                ExecutableSelection::None => {
-                    ui.status_service.notify(
-                        crate::status::StatusLevel::Error,
-                        i18n::tr(lang, "status_no_executable"),
-                    );
+            });
+            let ui = ui.clone();
+            let game_name = game_name.clone();
+            let root = root.clone();
+            let apply_detected = apply_detected.clone();
+            let detect_button = detect_button.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                let selection = result.lock().ok().and_then(|mut slot| slot.take());
+                let Some(selection) = selection else {
+                    return glib::ControlFlow::Continue;
+                };
+                // The editor was closed while detecting: drop the result
+                // instead of applying it through a dead dialog.
+                let Some(button) = detect_button.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                button.set_sensitive(true);
+                match selection {
+                    ExecutableSelection::Unique(candidate) => apply_detected(candidate),
+                    ExecutableSelection::Ambiguous(candidates) => {
+                        let apply = apply_detected.clone();
+                        open_executable_dialog(
+                            ui.clone(),
+                            &game_name,
+                            Some(&root),
+                            candidates,
+                            lang,
+                            move |candidate| apply(candidate),
+                            || {},
+                        );
+                    }
+                    ExecutableSelection::None => {
+                        ui.status_service.notify(
+                            crate::status::StatusLevel::Error,
+                            i18n::tr(lang, "status_no_executable"),
+                        );
+                    }
                 }
-            }
+                glib::ControlFlow::Break
+            });
         });
     }
 
@@ -762,118 +844,122 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
     page.add(&info_group);
     page.add(&general);
 
-    let proton_group = adw::PreferencesGroup::builder()
-        .title(i18n::tr(lang, "proton_and_wine"))
-        .build();
+    // The Proton/prefix group only exists for Windows Proton launches;
+    // building it (and its handlers) for every other game was pure waste.
+    // The save closure below reads the combo through this Option.
     let installed: Vec<PathBuf> = proton.iter().map(|item| item.path.clone()).collect();
-    let mut options = vec![i18n::tr(lang, "global")];
-    let labels: Vec<String> = proton.iter().map(ProtonInstallation::label).collect();
-    options.extend(labels.iter().map(String::as_str));
-    let selected = game
-        .proton
-        .as_ref()
-        .and_then(|path| installed.iter().position(|item| item == path))
-        .map(|index| index as u32 + 1)
-        .unwrap_or(0);
-    let proton_combo = combo_row(i18n::tr(lang, "proton_version"), &options, selected);
-    proton_group.add(&proton_combo);
-
     let prefix_value = Rc::new(RefCell::new(game.prefix.clone()));
-    let prefix_row = action_row(
-        i18n::tr(lang, "wineprefix"),
-        game.prefix
+    let redist_value = Rc::new(RefCell::new(game.winetricks_verbs.clone()));
+    let mut proton_combo: Option<adw::ComboRow> = None;
+    if uses_proton {
+        let proton_group = adw::PreferencesGroup::builder()
+            .title(i18n::tr(lang, "proton_and_wine"))
+            .build();
+        let mut options = vec![i18n::tr(lang, "global")];
+        let labels: Vec<String> = proton.iter().map(ProtonInstallation::label).collect();
+        options.extend(labels.iter().map(String::as_str));
+        let selected = game
+            .proton
             .as_ref()
-            .map(|path| path.display().to_string())
-            .as_deref()
-            .unwrap_or(i18n::tr(lang, "automatic_per_game")),
-    );
-    let prefix_pick = path_button(i18n::tr(lang, "choose"));
-    prefix_row.add_suffix(&prefix_pick);
-    // A picked prefix was a one-way choice: this restores the automatic
-    // per-game prefix without closing the editor.
-    let prefix_reset = path_button(i18n::tr(lang, "reset"));
-    prefix_reset.set_sensitive(game.prefix.is_some());
-    prefix_row.add_suffix(&prefix_reset);
-    let prefix_row_weak = prefix_row.downgrade();
-    let prefix_value_weak = prefix_value.clone();
-    let prefix_reset_for_pick = prefix_reset.clone();
-    let ui_for_prefix = ui.clone();
-    let holder = save_holder.clone();
-    prefix_pick.connect_clicked(move |_| {
-        let Some(row) = prefix_row_weak.upgrade() else {
-            return;
-        };
-        let value = prefix_value_weak.clone();
-        let reset = prefix_reset_for_pick.clone();
-        let ui = ui_for_prefix.clone();
-        let holder = holder.clone();
-        file_chooser(ui, "Select the WINEPREFIX directory", true, move |path| {
-            row.set_subtitle(&path.display().to_string());
-            *value.borrow_mut() = Some(path);
-            reset.set_sensitive(true);
-            if let Some(save) = holder.borrow().as_ref() {
-                save();
-            }
-        });
-    });
-    {
+            .and_then(|path| installed.iter().position(|item| item == path))
+            .map(|index| index as u32 + 1)
+            .unwrap_or(0);
+        let combo = combo_row(i18n::tr(lang, "proton_version"), &options, selected);
+        proton_group.add(&combo);
+        proton_combo = Some(combo);
+
+        let prefix_row = action_row(
+            i18n::tr(lang, "wineprefix"),
+            game.prefix
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .as_deref()
+                .unwrap_or(i18n::tr(lang, "automatic_per_game")),
+        );
+        let prefix_pick = path_button(i18n::tr(lang, "choose"));
+        prefix_row.add_suffix(&prefix_pick);
+        // A picked prefix was a one-way choice: this restores the automatic
+        // per-game prefix without closing the editor.
+        let prefix_reset = path_button(i18n::tr(lang, "reset"));
+        prefix_reset.set_sensitive(game.prefix.is_some());
+        prefix_row.add_suffix(&prefix_reset);
         let prefix_row_weak = prefix_row.downgrade();
-        let prefix_value = prefix_value.clone();
-        let prefix_reset_weak = prefix_reset.downgrade();
+        let prefix_value_weak = prefix_value.clone();
+        let prefix_reset_for_pick = prefix_reset.clone();
+        let ui_for_prefix = ui.clone();
         let holder = save_holder.clone();
-        let ui_reset = ui.clone();
-        let game_name = game.name.clone();
-        let dialog_weak = dialog.downgrade();
-        prefix_reset.connect_clicked(move |_| {
-            let lang = i18n::resolve(ui_reset.state.borrow().settings.language.as_deref());
-            let alert = adw::AlertDialog::builder()
-                .heading(i18n::tr(lang, "reset_prefix_automatic"))
-                .body(i18n::tr(lang, "reset_prefix_automatic_body"))
-                .default_response("cancel")
-                .close_response("cancel")
-                .build();
-            alert.add_responses(&[
-                ("cancel", i18n::tr(lang, "cancel")),
-                ("reset", i18n::tr(lang, "reset")),
-            ]);
-            let prefix_row_weak = prefix_row_weak.clone();
-            let prefix_value = prefix_value.clone();
-            let prefix_reset_weak = prefix_reset_weak.clone();
+        prefix_pick.connect_clicked(move |_| {
+            let Some(row) = prefix_row_weak.upgrade() else {
+                return;
+            };
+            let value = prefix_value_weak.clone();
+            let reset = prefix_reset_for_pick.clone();
+            let ui = ui_for_prefix.clone();
             let holder = holder.clone();
-            let ui_reset = ui_reset.clone();
-            let game_name = game_name.clone();
-            alert.connect_response(None, move |_, response| {
-                if response != "reset" {
-                    return;
-                }
-                *prefix_value.borrow_mut() = None;
-                if let Some(row) = prefix_row_weak.upgrade() {
-                    row.set_subtitle(i18n::tr(lang, "automatic_per_game"));
-                }
-                if let Some(button) = prefix_reset_weak.upgrade() {
-                    button.set_sensitive(false);
-                }
+            file_chooser(ui, "Select the WINEPREFIX directory", true, move |path| {
+                row.set_subtitle(&path.display().to_string());
+                *value.borrow_mut() = Some(path);
+                reset.set_sensitive(true);
                 if let Some(save) = holder.borrow().as_ref() {
                     save();
                 }
-                ui_reset.status_service.notify(
-                    crate::status::StatusLevel::Info,
-                    i18n::fill(lang, "status_prefix_automatic", &[("name", &game_name)]),
-                );
             });
-            if let Some(dialog) = dialog_weak.upgrade() {
-                cursors::apply_on_map(&alert);
-                alert.present(Some(&dialog));
-            }
         });
-    }
-    proton_group.add(&prefix_row);
-
-    if uses_proton {
+        {
+            let prefix_row_weak = prefix_row.downgrade();
+            let prefix_value = prefix_value.clone();
+            let prefix_reset_weak = prefix_reset.downgrade();
+            let holder = save_holder.clone();
+            let ui_reset = ui.clone();
+            let game_name = game.name.clone();
+            let dialog_weak = dialog.downgrade();
+            prefix_reset.connect_clicked(move |_| {
+                let lang = i18n::resolve(ui_reset.state.borrow().settings.language.as_deref());
+                let alert = adw::AlertDialog::builder()
+                    .heading(i18n::tr(lang, "reset_prefix_automatic"))
+                    .body(i18n::tr(lang, "reset_prefix_automatic_body"))
+                    .default_response("cancel")
+                    .close_response("cancel")
+                    .build();
+                alert.add_responses(&[
+                    ("cancel", i18n::tr(lang, "cancel")),
+                    ("reset", i18n::tr(lang, "reset")),
+                ]);
+                let prefix_row_weak = prefix_row_weak.clone();
+                let prefix_value = prefix_value.clone();
+                let prefix_reset_weak = prefix_reset_weak.clone();
+                let holder = holder.clone();
+                let ui_reset = ui_reset.clone();
+                let game_name = game_name.clone();
+                alert.connect_response(None, move |_, response| {
+                    if response != "reset" {
+                        return;
+                    }
+                    *prefix_value.borrow_mut() = None;
+                    if let Some(row) = prefix_row_weak.upgrade() {
+                        row.set_subtitle(i18n::tr(lang, "automatic_per_game"));
+                    }
+                    if let Some(button) = prefix_reset_weak.upgrade() {
+                        button.set_sensitive(false);
+                    }
+                    if let Some(save) = holder.borrow().as_ref() {
+                        save();
+                    }
+                    ui_reset.status_service.notify(
+                        crate::status::StatusLevel::Info,
+                        i18n::fill(lang, "status_prefix_automatic", &[("name", &game_name)]),
+                    );
+                });
+                if let Some(dialog) = dialog_weak.upgrade() {
+                    cursors::apply_on_map(&alert);
+                    alert.present(Some(&dialog));
+                }
+            });
+        }
+        proton_group.add(&prefix_row);
         page.add(&proton_group);
     }
 
-    let redist_value = Rc::new(RefCell::new(game.winetricks_verbs.clone()));
     if uses_proton {
         let components_group = adw::PreferencesGroup::builder()
             .title(i18n::tr(lang, "windows_components"))
@@ -903,10 +989,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         let entry_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
         {
             let redist_value = redist_value.clone();
-            let game_verbs_entry = game_verbs_entry.clone();
+            let game_verbs_entry = game_verbs_entry.downgrade();
             let entry_handler = entry_handler.clone();
             let holder = save_holder.clone();
             let id = preset_row.connect_selected_notify(move |row| {
+                let Some(game_verbs_entry) = game_verbs_entry.upgrade() else {
+                    return;
+                };
                 let entry_id = entry_handler.borrow();
                 if let Some(id) = entry_id.as_ref() {
                     game_verbs_entry.block_signal(id);
@@ -937,10 +1026,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         }
         {
             let redist_value = redist_value.clone();
-            let preset_row = preset_row.clone();
+            let preset_row = preset_row.downgrade();
             let preset_handler = preset_handler.clone();
             let holder = save_holder.clone();
             let id = game_verbs_entry.connect_changed(move |entry| {
+                let Some(preset_row) = preset_row.upgrade() else {
+                    return;
+                };
                 let text = entry.text().trim().to_string();
                 *redist_value.borrow_mut() = if text.is_empty() {
                     None
@@ -1065,10 +1157,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| i18n::tr(lang, "none").to_string());
-        let sources = launcherx_core::cover_sources::CoverSources::open(
-            launcherx_core::cover_sources::sources_file(&dirs),
-        );
-        match sources.get(&game.id) {
+        ui.with_cover_sources(|sources| match sources.get(&game.id) {
             Some(source) if source.manual => format!("{base} · manual"),
             Some(source)
                 if game.cover.is_none()
@@ -1084,16 +1173,18 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             }
             Some(source) => format!("{base} · {}", source.provider.label()),
             None => base,
-        }
+        })
     };
     let cover_row = action_row(i18n::tr(lang, "cover_art"), &cover_detail);
     let cover_button = path_button(i18n::tr(lang, "manage_covers"));
     cover_row.add_suffix(&cover_button);
     let ui_weak = ui.clone();
     let game_id_owned = game.id.clone();
-    let parent = dialog.clone();
+    let parent = dialog.downgrade();
     cover_button.connect_clicked(move |_| {
-        crate::asset_manager::open(ui_weak.clone(), &game_id_owned, &parent);
+        if let Some(parent) = parent.upgrade() {
+            crate::asset_manager::open(ui_weak.clone(), &game_id_owned, &parent);
+        }
     });
     cover_group.add(&cover_row);
     ui.editor_cover_rows
@@ -1240,7 +1331,9 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         move || {
             let name = name_entry.text().trim().to_string();
             let name_changed = !name.is_empty() && name != *last_name.borrow();
-            let proton_selected = proton_combo.selected() as usize;
+            let proton_selected = proton_combo
+                .as_ref()
+                .map_or(0, |combo| combo.selected() as usize);
             let proton_path = proton_selected
                 .checked_sub(1)
                 .and_then(|index| installed.get(index))
@@ -1301,16 +1394,13 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
             *last_name.borrow_mut() = name;
             ui.update_tile(&game_id);
 
-            let due = cover_refresh_due(name_changed, false, false);
+            let due = name_changed;
             if due {
                 let game = ui.state.borrow().library.game(&game_id).cloned();
                 let Some(game) = game else {
                     return;
                 };
-                let sources = launcherx_core::cover_sources::CoverSources::open(
-                    launcherx_core::cover_sources::sources_file(&ui.state.borrow().dirs),
-                );
-                if sources.is_manual(&game_id) {
+                if ui.with_cover_sources(|sources| sources.is_manual(&game_id)) {
                     ui.status_service.notify(
                         crate::status::StatusLevel::Info,
                         i18n::tr(ui.lang(), "manual_cover_kept"),
@@ -1331,7 +1421,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
         focus.connect_leave(move |_| save_focus());
         entry.add_controller(focus);
     }
-    {
+    if let Some(proton_combo) = &proton_combo {
         let save = save.clone();
         proton_combo.connect_selected_notify(move |_| save());
     }
@@ -1646,9 +1736,12 @@ pub fn open_settings(ui: Rc<Ui>) {
     let entry_handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
     {
         let ui = ui.clone();
-        let verbs_entry = verbs_entry.clone();
+        let verbs_entry = verbs_entry.downgrade();
         let entry_handler = entry_handler.clone();
         let id = global_preset_row.connect_selected_notify(move |row| {
+            let Some(verbs_entry) = verbs_entry.upgrade() else {
+                return;
+            };
             let entry_id = entry_handler.borrow();
             if let Some(id) = entry_id.as_ref() {
                 verbs_entry.block_signal(id);
@@ -1678,9 +1771,12 @@ pub fn open_settings(ui: Rc<Ui>) {
     }
     {
         let ui = ui.clone();
-        let global_preset_row = global_preset_row.clone();
+        let global_preset_row = global_preset_row.downgrade();
         let preset_handler = preset_handler.clone();
         let id = verbs_entry.connect_changed(move |entry| {
+            let Some(global_preset_row) = global_preset_row.upgrade() else {
+                return;
+            };
             let text = entry.text().trim().to_string();
             ui.state.borrow_mut().settings.winetricks_verbs = text.clone();
             let combo_id = preset_handler.borrow();
@@ -1977,9 +2073,9 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
             // Games still on disk under the removed folder only leave the
             // launcher; their entries stay so re-adding restores them.
             let _ = state.library.sync_local_visibility(&roots);
-            let _ = state.library.save();
             let paths = state.settings.local_library_dirs.clone();
             drop(state);
+            ui.schedule_save_library();
             persist(&ui);
             if let Some(group) = group_weak.upgrade() {
                 rebuild_folder_rows(&group, &paths, ui.clone());
@@ -1993,15 +2089,6 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
         group.add(&row);
     }
     cursors::apply_tree(group);
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ProviderField {
-    ApiKey,
-    ClientId,
-    ClientSecret,
-    Username,
-    Password,
 }
 
 fn move_provider(ui: &Rc<Ui>, from: usize, direction: isize) {
@@ -2039,24 +2126,16 @@ fn provider_entry(
     description: &str,
     value: &str,
     kind: ProviderKind,
-    field: ProviderField,
     ui: &Rc<Ui>,
 ) {
     let lang = ui.lang();
-    let placeholder = match field {
-        ProviderField::ApiKey => i18n::tr(lang, "placeholder_api_key"),
-        ProviderField::ClientId => i18n::tr(lang, "placeholder_client_id"),
-        ProviderField::ClientSecret => i18n::tr(lang, "placeholder_client_secret"),
-        ProviderField::Username => i18n::tr(lang, "placeholder_username"),
-        ProviderField::Password => i18n::tr(lang, "placeholder_password"),
-    };
-    let (row, entry) = described_entry(title, description, value, placeholder);
-    if matches!(
-        field,
-        ProviderField::ApiKey | ProviderField::ClientSecret | ProviderField::Password
-    ) {
-        entry.set_input_purpose(gtk::InputPurpose::Password);
-    }
+    let (row, entry) = described_entry(
+        title,
+        description,
+        value,
+        i18n::tr(lang, "placeholder_api_key"),
+    );
+    entry.set_input_purpose(gtk::InputPurpose::Password);
     let ui = ui.clone();
     entry.connect_changed(move |entry| {
         let mut state = ui.state.borrow_mut();
@@ -2066,15 +2145,9 @@ fn provider_entry(
             .iter_mut()
             .find(|cfg| cfg.kind == kind)
         {
-            match field {
-                ProviderField::ApiKey => cfg.api_key = entry.text().to_string(),
-                ProviderField::ClientId => cfg.client_id = entry.text().to_string(),
-                ProviderField::ClientSecret => cfg.client_secret = entry.text().to_string(),
-                ProviderField::Username => cfg.username = entry.text().to_string(),
-                ProviderField::Password => cfg.password = entry.text().to_string(),
-            }
+            cfg.api_key = entry.text().to_string();
         }
-        if kind == ProviderKind::SteamGridDb && matches!(field, ProviderField::ApiKey) {
+        if kind == ProviderKind::SteamGridDb {
             state.settings.sgdb_api_key = entry.text().to_string();
         }
         drop(state);
@@ -2277,7 +2350,6 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
         expander.add_suffix(&test);
 
         match cfg.kind {
-            ProviderKind::LaunchBox => {}
             ProviderKind::Steam => {
                 let note = adw::ActionRow::builder()
                     .title(i18n::tr(lang, "steam_provider_note"))
@@ -2286,100 +2358,17 @@ fn rebuild_provider_rows(group: &adw::PreferencesGroup, ui: &Rc<Ui>) {
                     .build();
                 expander.add_row(&note);
             }
-            ProviderKind::Igdb => {
-                provider_entry(
-                    &expander,
-                    "Client ID",
-                    i18n::tr(lang, "igdb_client_id_desc"),
-                    &cfg.client_id,
-                    cfg.kind,
-                    ProviderField::ClientId,
-                    ui,
-                );
-                provider_entry(
-                    &expander,
-                    "Client Secret",
-                    i18n::tr(lang, "igdb_client_secret_desc"),
-                    &cfg.client_secret,
-                    cfg.kind,
-                    ProviderField::ClientSecret,
-                    ui,
-                );
-            }
-            ProviderKind::ScreenScraper => {
-                provider_entry(
-                    &expander,
-                    "Developer ID (devid)",
-                    i18n::tr(lang, "screenscraper_devid_desc"),
-                    &cfg.client_id,
-                    cfg.kind,
-                    ProviderField::ClientId,
-                    ui,
-                );
-                provider_entry(
-                    &expander,
-                    "Developer password (devpassword)",
-                    i18n::tr(lang, "screenscraper_devpassword_desc"),
-                    &cfg.client_secret,
-                    cfg.kind,
-                    ProviderField::ClientSecret,
-                    ui,
-                );
-                provider_entry(
-                    &expander,
-                    "ScreenScraper username (optional)",
-                    i18n::tr(lang, "screenscraper_user_desc"),
-                    &cfg.username,
-                    cfg.kind,
-                    ProviderField::Username,
-                    ui,
-                );
-                provider_entry(
-                    &expander,
-                    "ScreenScraper password (optional)",
-                    i18n::tr(lang, "screenscraper_password_desc"),
-                    &cfg.password,
-                    cfg.kind,
-                    ProviderField::Password,
-                    ui,
-                );
-            }
             ProviderKind::SteamGridDb => provider_entry(
                 &expander,
                 "API key",
                 i18n::tr(lang, "sgdb_key_desc"),
                 &cfg.api_key,
                 cfg.kind,
-                ProviderField::ApiKey,
                 ui,
             ),
-            ProviderKind::Rawg => provider_entry(
-                &expander,
-                "API key",
-                i18n::tr(lang, "rawg_key_desc"),
-                &cfg.api_key,
-                cfg.kind,
-                ProviderField::ApiKey,
-                ui,
-            ),
-            ProviderKind::TheGamesDb => provider_entry(
-                &expander,
-                "API key",
-                i18n::tr(lang, "tgdb_key_desc"),
-                &cfg.api_key,
-                cfg.kind,
-                ProviderField::ApiKey,
-                ui,
-            ),
-            ProviderKind::MobyGames => provider_entry(
-                &expander,
-                "API key",
-                i18n::tr(lang, "moby_key_desc"),
-                &cfg.api_key,
-                cfg.kind,
-                ProviderField::ApiKey,
-                ui,
-            ),
+            // Unsupported providers are stripped from saved settings; the
+            // core enum keeps them only for that deserialization compat.
+            _ => {}
         }
 
         group.add(&expander);
@@ -2459,13 +2448,5 @@ mod tests {
             collect_all_action_rows(&next, out);
             child = next.next_sibling();
         }
-    }
-
-    #[test]
-    fn cover_refresh_follows_display_name_only_without_independent_title() {
-        assert!(cover_refresh_due(true, false, false));
-        assert!(!cover_refresh_due(true, false, true));
-        assert!(cover_refresh_due(false, true, true));
-        assert!(!cover_refresh_due(false, false, true));
     }
 }

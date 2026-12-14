@@ -18,8 +18,10 @@ install -Dm755 "$root/third_party/winetricks/winetricks" \
   "$prefix/share/rogue-launcher/winetricks"
 install -Dm644 "$root/third_party/winetricks/COPYING" \
   "$prefix/share/rogue-launcher/winetricks-COPYING"
-install -Dm644 "$root/assets/fonts/Nunito-Variable.ttf" \
-  "$prefix/share/rogue-launcher/fonts/Nunito-Variable.ttf"
+for font in "$root"/assets/fonts/GoogleSans-*.ttf; do
+  install -Dm644 "$font" \
+    "$prefix/share/rogue-launcher/fonts/$(basename "$font")"
+done
 install -Dm644 "$root/assets/fonts/OFL.txt" \
   "$prefix/share/rogue-launcher/fonts/OFL.txt"
 for icon in "$root"/assets/icons/hicolor/symbolic/apps/*.svg; do

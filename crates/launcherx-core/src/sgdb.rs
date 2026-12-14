@@ -108,7 +108,7 @@ impl SgdbClient {
 
     /// Search for a game by name.
     pub fn search(&self, name: &str) -> Result<Vec<GameMatch>, SgdbError> {
-        let term = percent_encode(name.trim());
+        let term = crate::util::url_escape(name.trim());
         if term.is_empty() {
             return Ok(Vec::new());
         }
@@ -127,20 +127,30 @@ impl SgdbClient {
             "/api/v2/grids/game/{game_id}?types={}",
             kind.api_value()
         ))?;
-        let mut grids = response.data.unwrap_or_default();
-        grids.retain(|grid| !grid.url.is_empty());
-        // Prefer portrait grids, then resolution, then a stable URL order.
-        grids.sort_by(|a, b| {
-            let a_portrait = a.height > a.width;
-            let b_portrait = b.height > b.width;
-            b_portrait
-                .cmp(&a_portrait)
-                .then_with(|| {
-                    (b.width as u64 * b.height as u64).cmp(&(a.width as u64 * a.height as u64))
-                })
-                .then_with(|| a.url.cmp(&b.url))
-        });
-        Ok(grids)
+        Ok(prepare_grids(response))
+    }
+
+    /// SteamGridDB game id for a Steam app id, or `None` when the app has no
+    /// SteamGridDB entry. Saves the title search for Steam imports.
+    pub fn game_id_for_steam(&self, app_id: &str) -> Result<Option<u64>, SgdbError> {
+        match self.response::<ApiResponse<GameMatch>>(&format!("/api/v2/games/steam/{app_id}")) {
+            Ok(response) => Ok(response.data.map(|game| game.id)),
+            Err(SgdbError::Api { status: 404, .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Fetch grids directly by Steam app id.
+    ///
+    /// This skips the title search request for Steam imports (and online-fix
+    /// games carrying the real app id), roughly halving the round trips per
+    /// cover and avoiding ambiguous title matches.
+    pub fn grids_for_steam(&self, app_id: &str, kind: GridType) -> Result<Vec<Grid>, SgdbError> {
+        let response: ApiResponse<Vec<Grid>> = self.response(&format!(
+            "/api/v2/grids/steam/{app_id}?types={}",
+            kind.api_value()
+        ))?;
+        Ok(prepare_grids(response))
     }
 
     /// Fetch heroes, logos or icons for a game.
@@ -165,8 +175,7 @@ impl SgdbClient {
 
     /// Downloads an image from SteamGridDB's CDN.
     pub fn download(&self, url: &str) -> Result<Vec<u8>, SgdbError> {
-        let mut response = self
-            .agent
+        let mut response = crate::net::download_agent()
             .get(url)
             .header("User-Agent", format!("LauncherX/{}", crate::VERSION))
             .call()
@@ -195,27 +204,33 @@ struct ApiResponse<T> {
     data: Option<T>,
 }
 
-/// Minimal percent encoding for URL path segments (RFC 3986 unreserved set).
-fn percent_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(*byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+fn prepare_grids(response: ApiResponse<Vec<Grid>>) -> Vec<Grid> {
+    let mut grids = response.data.unwrap_or_default();
+    grids.retain(|grid| !grid.url.is_empty());
+    // Prefer portrait grids, then resolution, then a stable URL order.
+    grids.sort_by(|a, b| {
+        let a_portrait = a.height > a.width;
+        let b_portrait = b.height > b.width;
+        b_portrait
+            .cmp(&a_portrait)
+            .then_with(|| {
+                (b.width as u64 * b.height as u64).cmp(&(a.width as u64 * a.height as u64))
+            })
+            .then_with(|| a.url.cmp(&b.url))
+    });
+    grids
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn encodes_search_terms() {
-        assert_eq!(percent_encode("Among Us"), "Among%20Us");
-        assert_eq!(percent_encode("Hades&Hades II"), "Hades%26Hades%20II");
+        assert_eq!(crate::util::url_escape("Among Us"), "Among%20Us");
+        assert_eq!(
+            crate::util::url_escape("Hades&Hades II"),
+            "Hades%26Hades%20II"
+        );
     }
 }
 

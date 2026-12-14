@@ -190,6 +190,21 @@ pub fn best_executable(root: &Path) -> Option<ExecutableCandidate> {
     find_executables(root).into_iter().next()
 }
 
+/// Whether any plausible game executable sits directly inside `root`.
+/// Cheap probe used by the local importer: a library root with no direct
+/// executable cannot itself be a game, so the full recursive walk (which
+/// would re-walk every game folder right after) can be skipped entirely.
+pub fn has_direct_executable(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_file())
+            && classify(&entry.path()).is_some()
+            && !is_junk_executable(&entry.path())
+    })
+}
+
 /// Result of scanning a folder for the game executable.
 #[derive(Debug, Clone)]
 pub enum ExecutableSelection {

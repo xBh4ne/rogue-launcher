@@ -496,7 +496,7 @@ overlay fail to load (`err 126`).
 | `~/.config/launcher-x/config.json` | settings, paths, API key (mode `0600`) |
 | `~/.local/share/launcher-x/library.json` | game library and ignored ids |
 | `~/.local/share/launcher-x/covers/` | downloaded covers |
-| `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories, named after each game (e.g. `moon-sweepers`) |
+| `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories, named after each game's stable id (e.g. `steam-413150`); older name-based directories are reused when present |
 | `~/.local/share/launcher-x/logs/launcher-x.log` | application and cover-provider diagnostics |
 | `~/.local/share/launcher-x/logs/games.log` | game process output |
 | `~/.local/share/launcher-x/logs/winetricks.log` | Windows component installation output |
@@ -557,6 +557,9 @@ release. Read the full [AI assistance notice](AI_NOTICE.md).
 - [winetricks](https://github.com/Winetricks/winetricks) (LGPL-2.1-or-later)
   for installing Windows components. The bundled script is in
   `third_party/winetricks`, with its license.
+- [Google Sans](https://github.com/googlefonts/googlesans) (SIL Open Font
+  License 1.1): bundled UI font, shipped as static instances in
+  `assets/fonts/GoogleSans-*.ttf` with `assets/fonts/OFL.txt`.
 - [PS5ish](https://github.com/davidkgriggs/PS5ish) by davidkgriggs: PS5 UI
   reference for Big Picture (focus, press pulse, rotating ring and title
   timings). MIT; see `third_party/ps5ish/LICENSE`. The Sony artwork and

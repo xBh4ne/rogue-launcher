@@ -27,11 +27,6 @@ impl ImportReport {
     }
 }
 
-/// Runs the importers enabled in the settings.
-pub fn scan_all(settings: &Settings) -> ImportReport {
-    scan_all_with_progress(settings, |_, _| {})
-}
-
 /// Same scan, reporting one step per enabled source. The number of games is
 /// only known at the end, so the progress unit is the source, not a game.
 pub fn scan_all_with_progress(

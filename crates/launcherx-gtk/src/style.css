@@ -1,9 +1,11 @@
-/* The whole application uses the bundled Nunito (see fonts.rs).
+/* The whole application uses the bundled Google Sans (see fonts.rs).
    The top-level window rule also reaches dialogs and Big Picture, which are
-   children of the same window. SemiBold: Nunito Regular was too thin at small
+   children of the same window. SemiBold: Regular is too thin at small
    sizes on dark backgrounds. */
+@define-color lx_cover_bg #242424;
+
 window {
-  font-family: "Nunito", sans-serif;
+  font-family: "Google Sans", sans-serif;
   font-weight: 600;
 }
 
@@ -13,20 +15,20 @@ window {
 
 .grid-cover {
   border-radius: 10px;
-  background-color: #242424;
+  background-color: @lx_cover_bg;
   box-shadow: 0 2px 8px alpha(black, 0.25);
 }
 
 .game-cover {
   border-radius: 8px;
-  background-color: #242424;
+  background-color: @lx_cover_bg;
 }
 
 .cover-preview {
   min-width: 120px;
   min-height: 180px;
   border-radius: 6px;
-  background-color: #242424;
+  background-color: @lx_cover_bg;
 }
 
 /* Hover affordance: a dark veil and a play icon fade in over the cover. */
@@ -179,7 +181,7 @@ window {
 }
 
 .status-launching {
-  background-color: alpha(#3584e4, 0.3);
+  background-color: alpha(@accent_bg_color, 0.34);
 }
 
 .status-running {
@@ -187,11 +189,11 @@ window {
 }
 
 .status-stopping {
-  background-color: alpha(#e5a50a, 0.3);
+  background-color: alpha(@warning_color, 0.30);
 }
 
 .status-error {
-  background-color: alpha(#c01c28, 0.35);
+  background-color: alpha(@error_color, 0.35);
 }
 
 /* Libadwaita pads the preferences content by 12 px inside a 600 px clamp. The
@@ -248,8 +250,8 @@ preferencespage > scrolledwindow > viewport > clamp > box {
 .app-info-badge {
   padding: 4px 10px;
   border-radius: 999px;
-  background-color: alpha(#3584e4, 0.18);
-  border: 1px solid alpha(#3584e4, 0.32);
+  background-color: alpha(@accent_bg_color, 0.16);
+  border: 1px solid alpha(@accent_bg_color, 0.30);
   color: @window_fg_color;
 }
 
@@ -435,10 +437,6 @@ preferencespage > scrolledwindow > viewport > clamp > box {
 
 .asset-tile-delete:active {
   background-color: @error_color;
-}
-
-.asset-grid > flowboxchild {
-  padding: 0;
 }
 
 .asset-preview {

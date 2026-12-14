@@ -110,7 +110,6 @@ pub(crate) struct Browser {
     sort: Cell<SortMode>,
     items: RefCell<Vec<String>>,
     selected: Cell<usize>,
-    selected_by_mode: RefCell<HashMap<BrowserMode, String>>,
     cols: Cell<i32>,
     card_w: Cell<i32>,
     card_h: Cell<i32>,
@@ -124,7 +123,7 @@ pub(crate) struct Browser {
     pool: RefCell<Vec<Rc<Card>>>,
     last_range: Cell<(usize, usize)>,
     render_source: RefCell<Option<glib::SourceId>>,
-    scroll_token: Cell<u64>,
+    scroll_token: Rc<Cell<u64>>,
     dirty: Cell<bool>,
     weak_bp: RefCell<Option<std::rc::Weak<BigPicture>>>,
 }
@@ -357,7 +356,6 @@ impl Browser {
             sort: Cell::new(SortMode::Title),
             items: RefCell::new(Vec::new()),
             selected: Cell::new(0),
-            selected_by_mode: RefCell::new(HashMap::new()),
             cols: Cell::new(0),
             card_w: Cell::new(220),
             card_h: Cell::new(350),
@@ -369,7 +367,7 @@ impl Browser {
             pool: RefCell::new(Vec::new()),
             last_range: Cell::new((usize::MAX, usize::MAX)),
             render_source: RefCell::new(None),
-            scroll_token: Cell::new(0),
+            scroll_token: Rc::new(Cell::new(0)),
             dirty: Cell::new(true),
             weak_bp: RefCell::new(None),
         }
@@ -541,6 +539,11 @@ impl Browser {
         }
         let ids: Vec<String> = items.into_iter().map(|item| item.0).collect();
         let total = ids.len();
+        // Same games in the same order as already rendered: only the layout
+        // could need work. `layout_changed` is a no-op when the grid metrics
+        // also match, which avoids draining and rebinding every row (and
+        // flickering every cover) for a rename/status-only refresh.
+        let unchanged = total > 0 && !self.rows.borrow().is_empty() && *self.items.borrow() == ids;
         *self.items.borrow_mut() = ids;
 
         let empty_key = if bp.ui.state.borrow().library.games().is_empty() {
@@ -557,6 +560,10 @@ impl Browser {
             return;
         }
         self.grid_stack.set_visible_child_name("results");
+        if unchanged {
+            self.layout_changed(bp);
+            return;
+        }
         self.rebuild_rows(bp, total);
 
         let selected = previous_id
@@ -749,12 +756,9 @@ impl Browser {
         let Some(id) = self.items.borrow().get(index).cloned() else {
             return;
         };
-        self.selected_by_mode
-            .borrow_mut()
-            .insert(self.mode.get(), id.clone());
         self.scroll_to_index(index, !bp.reduce_motion());
+        // render_visible already refreshed the selection classes.
         self.render_visible(bp, true);
-        self.apply_selection_classes(!bp.reduce_motion() && focus);
         if focus && let Some(card) = self.card_for_id(&id) {
             card.button.grab_focus();
         }
@@ -765,10 +769,10 @@ impl Browser {
 
     pub(crate) fn set_selected_by_id(&self, bp: &Rc<BigPicture>, game_id: &str) {
         if let Some(index) = self.items.borrow().iter().position(|id| id == game_id) {
+            if self.selected.get() == index {
+                return;
+            }
             self.selected.set(index);
-            self.selected_by_mode
-                .borrow_mut()
-                .insert(self.mode.get(), game_id.to_string());
             self.apply_selection_classes(!bp.reduce_motion());
             if bp.screen.get().browser_mode().is_some() {
                 bp.preview_game(game_id);
@@ -1055,7 +1059,7 @@ impl Browser {
         };
         for cards in self.rendered.borrow().values() {
             for card in cards {
-                let selected = card.game_id().as_deref() == Some(selected_id.as_str());
+                let selected = card.is_game(&selected_id);
                 card.set_selected(selected, animate);
             }
         }
@@ -1064,7 +1068,7 @@ impl Browser {
     fn card_for_id(&self, game_id: &str) -> Option<Rc<Card>> {
         for cards in self.rendered.borrow().values() {
             for card in cards {
-                if card.game_id().as_deref() == Some(game_id) {
+                if card.is_game(game_id) {
                     return Some(card.clone());
                 }
             }
@@ -1101,7 +1105,7 @@ impl Browser {
     pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
         for cards in self.rendered.borrow().values() {
             for card in cards {
-                if card.game_id().as_deref() == Some(game_id)
+                if card.is_game(game_id)
                     && card.generation() == generation
                     && let Some(path) = path
                 {
@@ -1122,7 +1126,7 @@ impl Browser {
         let cover_h = self.cover_h.get();
         for cards in self.rendered.borrow().values() {
             for card in cards {
-                if card.game_id().as_deref() == Some(game_id) {
+                if card.is_game(game_id) {
                     card.reload(bp, &game, cover_w, cover_h);
                 }
             }

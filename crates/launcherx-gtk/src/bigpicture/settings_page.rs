@@ -104,8 +104,10 @@ pub(crate) struct SettingsPage {
     category_index: Cell<usize>,
     row_index: Cell<usize>,
     lang: Cell<Lang>,
-    loading: Cell<bool>,
+    loading: Rc<Cell<bool>>,
     weak_bp: RefCell<Option<Weak<BigPicture>>>,
+    /// Built once and re-appended on each Controller-category rebuild.
+    controller_legend: gtk::Widget,
 }
 
 impl SettingsPage {
@@ -214,8 +216,9 @@ impl SettingsPage {
             category_index: Cell::new(0),
             row_index: Cell::new(0),
             lang: Cell::new(lang),
-            loading: Cell::new(false),
+            loading: Rc::new(Cell::new(false)),
             weak_bp: RefCell::new(None),
+            controller_legend: controller_legend(lang),
         }
     }
 
@@ -442,7 +445,7 @@ impl SettingsPage {
             }
         }
         if self.active_category.get() == Category::Controller {
-            self.right_box.append(&controller_legend(self.lang.get()));
+            self.right_box.append(&self.controller_legend);
         }
         self.update_fades();
         self.right_scroll.hadjustment().set_value(0.0);

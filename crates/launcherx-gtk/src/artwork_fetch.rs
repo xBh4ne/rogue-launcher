@@ -54,6 +54,8 @@ impl ArtworkFetcher {
                         pending = queue_requests(pending, newer);
                     }
                     for request in pending {
+                        // One index write per request, not one per game.
+                        cache.set_deferred(true);
                         for game in request.games {
                             let paths = fetch_artwork(
                                 &game,
@@ -76,6 +78,9 @@ impl ArtworkFetcher {
                             {
                                 return;
                             }
+                        }
+                        if let Err(error) = cache.flush() {
+                            tracing::warn!("could not save artwork cache: {error}");
                         }
                     }
                 }

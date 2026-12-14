@@ -309,6 +309,10 @@ impl Card {
         self.game_id.borrow().clone()
     }
 
+    pub(crate) fn is_game(&self, game_id: &str) -> bool {
+        self.game_id.borrow().as_deref() == Some(game_id)
+    }
+
     pub(crate) fn bind(self: &Rc<Self>, bp: &Rc<BigPicture>, game: &Game, width: i32, height: i32) {
         self.set_geometry(width, height);
         let key = (game.id.clone(), width, height);
@@ -407,8 +411,11 @@ impl Card {
             } else {
                 self.button.remove_css_class("bp-card-selected");
             }
+            // Hover changes call refresh_visuals themselves; re-running it
+            // for an unchanged selection (per-card loops on every step)
+            // only re-applied the same scale/title state.
+            self.refresh_visuals();
         }
-        self.refresh_visuals();
     }
 
     fn active(&self) -> bool {
@@ -434,7 +441,8 @@ impl Card {
         self.motion_token.set(token);
         let from = self.scale.get();
         if (from - target).abs() < 0.0005 {
-            self.set_scale(target);
+            // Already at the target geometry (set_geometry re-applies the
+            // scale itself when the size changes).
             return;
         }
         let card = self.clone();
@@ -771,16 +779,16 @@ impl IconCard {
 
     /// Sets geometry and labels without touching the thumbnail pool. The Home
     /// rail uses this for every game and only loads covers near the viewport.
-    pub(crate) fn prepare(self: &Rc<Self>, _bp: &Rc<BigPicture>, game: &Game, size: i32) {
+    pub(crate) fn prepare(self: &Rc<Self>, _bp: &Rc<BigPicture>, id: &str, name: &str, size: i32) {
         self.set_geometry(size);
-        let key = (game.id.clone(), size);
+        let key = (id.to_string(), size);
         let same = self
             .bound_key
             .borrow()
             .as_ref()
             .is_some_and(|current| current == &key);
-        *self.game_id.borrow_mut() = Some(game.id.clone());
-        self.button.set_tooltip_text(Some(&game.name));
+        *self.game_id.borrow_mut() = Some(id.to_string());
+        self.button.set_tooltip_text(Some(name));
         if same {
             return;
         }
@@ -833,7 +841,7 @@ impl IconCard {
     }
 
     pub(crate) fn bind(self: &Rc<Self>, bp: &Rc<BigPicture>, game: &Game, size: i32) {
-        self.prepare(bp, game, size);
+        self.prepare(bp, &game.id, &game.name, size);
         self.load_cover(bp);
     }
 
@@ -842,6 +850,20 @@ impl IconCard {
             return;
         }
         self.picture.set_file(Some(&gio::File::for_path(path)));
+    }
+
+    /// Releases the decoded texture while keeping the binding (game id,
+    /// size key and asset-icon path), so scrolling back reloads from the
+    /// thumbnail cache instead of accumulating one texture per visited card.
+    pub(crate) fn unload(&self) {
+        if !self.loaded.replace(false) {
+            return;
+        }
+        self.using_asset_icon.set(false);
+        self.generation.set(self.generation.get() + 1);
+        self.picture.set_paintable(None::<&gtk::gdk::Texture>);
+        self.picture.set_file(None::<&gio::File>);
+        self.placeholder.set_visible(true);
     }
 
     /// Uses the real square SteamGridDB icon instead of the cropped cover.

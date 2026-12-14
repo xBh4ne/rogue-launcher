@@ -23,6 +23,17 @@ use crate::cursors;
 use crate::dialogs;
 use crate::jobs::CoverTarget;
 
+/// Diagnostic env flags, evaluated once per process instead of per tile.
+fn show_titles_diag() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| std::env::var_os("LX_SHOW_TITLES").is_some())
+}
+
+fn title_diag() -> bool {
+    static VALUE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| std::env::var_os("LX_TITLE_DIAG").is_some())
+}
+
 /// A small hand-drawn spinner used by the status pill and the tile overlay.
 ///
 /// A faint track and a rotating bright arc, driven by our own 40 ms timer so
@@ -110,6 +121,174 @@ impl SpinWheel {
     pub(crate) fn stop(&self) {
         if let Some(id) = self.tick.borrow_mut().take() {
             id.remove();
+        }
+    }
+}
+
+/// Skeleton shimmer used by loading artwork previews.
+///
+/// One shared 30 fps timer advances the phase and repaints every visible
+/// shimmer, so a grid full of loading tiles costs one timer instead of one per
+/// tile. The timer only exists while at least one shimmer is mapped and
+/// visible; idle pages keep no wakeup alive.
+const SHIMMER_FRAME: Duration = Duration::from_millis(33);
+const SHIMMER_PERIOD_SECS: f64 = 1.2;
+
+thread_local! {
+    static SHIMMER_PHASE: Cell<f64> = const { Cell::new(0.0) };
+    static SHIMMER_STATE: RefCell<ShimmerState> = const {
+        RefCell::new(ShimmerState {
+            areas: Vec::new(),
+            source: None,
+        })
+    };
+}
+
+struct ShimmerState {
+    areas: Vec<glib::WeakRef<gtk::DrawingArea>>,
+    source: Option<glib::SourceId>,
+}
+
+fn shimmer_tick() -> glib::ControlFlow {
+    SHIMMER_PHASE.with(|phase| {
+        let next = (phase.get() + SHIMMER_FRAME.as_secs_f64() / SHIMMER_PERIOD_SECS) % 1.0;
+        phase.set(next);
+    });
+    let active = SHIMMER_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let mut active = 0usize;
+        state.areas.retain(|weak| {
+            let Some(area) = weak.upgrade() else {
+                return false;
+            };
+            if area.is_visible() && area.is_mapped() {
+                area.queue_draw();
+                active += 1;
+                true
+            } else {
+                false
+            }
+        });
+        if active == 0 {
+            state.source = None;
+        }
+        active
+    });
+    if active == 0 {
+        glib::ControlFlow::Break
+    } else {
+        glib::ControlFlow::Continue
+    }
+}
+
+fn register_shimmer(area: &gtk::DrawingArea) {
+    SHIMMER_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let ptr = area.as_ptr();
+        if !state.areas.iter().any(|weak| {
+            weak.upgrade()
+                .is_some_and(|existing| existing.as_ptr() == ptr)
+        }) {
+            state.areas.push(area.downgrade());
+        }
+        if state.source.is_none() {
+            state.source = Some(glib::timeout_add_local(SHIMMER_FRAME, shimmer_tick));
+        }
+    });
+}
+
+/// A rounded, transparent overlay drawing a moving light band over the
+/// underlying widget background (which keeps the theme colour underneath).
+#[derive(Clone)]
+pub(crate) struct Shimmer {
+    area: gtk::DrawingArea,
+}
+
+impl Shimmer {
+    pub(crate) fn new(radius: f64) -> Self {
+        let area = gtk::DrawingArea::builder()
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Fill)
+            .hexpand(true)
+            .vexpand(true)
+            .can_target(false)
+            .visible(false)
+            .build();
+        area.set_draw_func(move |area, cr, width, height| {
+            if width <= 0 || height <= 0 {
+                return;
+            }
+            let w = width as f64;
+            let h = height as f64;
+            let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
+            if r > 0.0 {
+                cr.new_sub_path();
+                cr.arc(w - r, r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+                cr.arc(w - r, h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+                cr.arc(
+                    r,
+                    h - r,
+                    r,
+                    std::f64::consts::FRAC_PI_2,
+                    std::f64::consts::PI,
+                );
+                cr.arc(
+                    r,
+                    r,
+                    r,
+                    std::f64::consts::PI,
+                    3.0 * std::f64::consts::FRAC_PI_2,
+                );
+                cr.close_path();
+            } else {
+                cr.rectangle(0.0, 0.0, w, h);
+            }
+            cr.clip();
+            let color = area.color();
+            let (red, green, blue) = (
+                color.red() as f64,
+                color.green() as f64,
+                color.blue() as f64,
+            );
+            let phase = SHIMMER_PHASE.with(|phase| phase.get());
+            // The whole tile breathes between a dim and a bright glow so a
+            // loading placeholder is visible immediately, even when a cached
+            // thumbnail only takes a frame or two to arrive.
+            let pulse = 0.2 + 0.8 * (0.5 + 0.5 * (phase * std::f64::consts::TAU).sin());
+            cr.set_source_rgba(red, green, blue, 0.03 + 0.075 * pulse);
+            let _ = cr.paint();
+            let band = (w * 0.45).max(72.0);
+            let x = -band * 0.5 - h + phase * (w + band + 2.0 * h);
+            let gradient = gtk::cairo::LinearGradient::new(x, 0.0, x + band, h);
+            let sheen = 0.07 + 0.13 * pulse;
+            gradient.add_color_stop_rgba(0.0, red, green, blue, 0.0);
+            gradient.add_color_stop_rgba(0.5, red, green, blue, sheen);
+            gradient.add_color_stop_rgba(1.0, red, green, blue, 0.0);
+            let _ = cr.set_source(&gradient);
+            let _ = cr.paint();
+        });
+        let map_area = area.downgrade();
+        area.connect_map(move |_| {
+            if let Some(area) = map_area.upgrade()
+                && area.is_visible()
+            {
+                register_shimmer(&area);
+            }
+        });
+        Self { area }
+    }
+
+    pub(crate) fn widget(&self) -> &gtk::DrawingArea {
+        &self.area
+    }
+
+    pub(crate) fn set_visible(&self, visible: bool) {
+        if self.area.is_visible() == visible {
+            return;
+        }
+        self.area.set_visible(visible);
+        if visible {
+            register_shimmer(&self.area);
         }
     }
 }
@@ -294,10 +473,10 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Overlay {
         .css_classes(["grid-title"])
         .build();
     title.append(&name_scroll);
-    if std::env::var_os("LX_SHOW_TITLES").is_some() {
+    if show_titles_diag() {
         title.add_css_class("force-visible");
     }
-    if std::env::var_os("LX_TITLE_DIAG").is_some() {
+    if title_diag() {
         let name_probe = name.clone();
         let scroll_probe = name_scroll.clone();
         let title_probe = title.clone();

@@ -67,8 +67,12 @@ pub(crate) struct Home {
     card_title_game: RefCell<Option<String>>,
     card_title_pending: RefCell<Option<String>>,
     card_title_fade: RefCell<Option<adw::TimedAnimation>>,
-    card_title_token: Cell<u64>,
+    card_title_token: Rc<Cell<u64>>,
     cards: RefCell<Vec<Rc<IconCard>>>,
+    /// id -> card lookup for thumbnail/artwork jobs, rebuilt with `cards`.
+    /// Jobs arrive per game while scrolling; scanning the whole rail (and
+    /// cloning every card's id) for each one dominated navigation cost.
+    cards_by_id: RefCell<HashMap<String, Rc<IconCard>>>,
     ids: RefCell<Vec<String>>,
     selected: Cell<usize>,
     built: Cell<bool>,
@@ -90,7 +94,7 @@ pub(crate) struct Home {
     pending_info: RefCell<Option<String>>,
     info_transition: Cell<bool>,
     fade: RefCell<Option<adw::TimedAnimation>>,
-    fade_token: Cell<u64>,
+    fade_token: Rc<Cell<u64>>,
     /// Shared by every tween closure: cloning a `Cell` would copy its value
     /// and leave older tweens running forever.
     scroll_token: Rc<Cell<u64>>,
@@ -278,8 +282,9 @@ impl Home {
             card_title_game: RefCell::new(None),
             card_title_pending: RefCell::new(None),
             card_title_fade: RefCell::new(None),
-            card_title_token: Cell::new(0),
+            card_title_token: Rc::new(Cell::new(0)),
             cards: RefCell::new(Vec::new()),
+            cards_by_id: RefCell::new(HashMap::new()),
             ids: RefCell::new(Vec::new()),
             selected: Cell::new(0),
             built: Cell::new(false),
@@ -300,7 +305,7 @@ impl Home {
             pending_info: RefCell::new(None),
             info_transition: Cell::new(false),
             fade: RefCell::new(None),
-            fade_token: Cell::new(0),
+            fade_token: Rc::new(Cell::new(0)),
             scroll_token: Rc::new(Cell::new(0)),
             scroll_active: Rc::new(Cell::new(false)),
             load_source: RefCell::new(None),
@@ -438,6 +443,7 @@ impl Home {
         self.built.set(true);
         self.dirty.set(false);
 
+        let previous_ids = self.ids.borrow().clone();
         let old: Vec<Rc<IconCard>> = std::mem::take(&mut *self.cards.borrow_mut());
         let mut reusable: HashMap<String, Rc<IconCard>> = HashMap::new();
         for card in old {
@@ -458,6 +464,7 @@ impl Home {
             for card in reusable.into_values() {
                 self.strip_box.remove(&card.button);
             }
+            self.cards_by_id.borrow_mut().clear();
             self.ids.borrow_mut().clear();
             self.stack.set_visible_child_name("empty");
             self.content.set_visible(false);
@@ -467,28 +474,44 @@ impl Home {
             return;
         }
 
+        // prepare() only needs the id and name; borrowing the library per
+        // card and cloning the whole Game for each was the rebuild cost.
+        let mut needs_reorder = previous_ids != ids;
         let mut cards = Vec::with_capacity(ids.len());
+        let mut by_id: HashMap<String, Rc<IconCard>> = HashMap::with_capacity(ids.len());
         for id in &ids {
-            let Some(game) = bp.ui.state.borrow().library.game(id).cloned() else {
-                continue;
+            let name = {
+                let state = bp.ui.state.borrow();
+                let Some(game) = state.library.game(id) else {
+                    continue;
+                };
+                game.name.clone()
             };
+            let fresh = !reusable.contains_key(id);
             let card = reusable.remove(id).unwrap_or_else(|| IconCard::new(bp));
-            card.prepare(bp, &game, size.icon_size);
+            if fresh {
+                needs_reorder = true;
+            }
+            card.prepare(bp, id, &name, size.icon_size);
             if let Some(icon) = bp.asset_paths(id).icon {
                 card.set_asset_icon(&icon);
             }
-            // Reinsert in the new order (recently played games move first)
-            // without destroying the widget or decoding its cover again.
-            if card.button.parent().is_some() {
-                self.strip_box.remove(&card.button);
+            if needs_reorder {
+                // Reinsert in the new order (recently played games move
+                // first) without destroying the widget or decoding again.
+                if card.button.parent().is_some() {
+                    self.strip_box.remove(&card.button);
+                }
+                self.strip_box.append(&card.button);
             }
-            self.strip_box.append(&card.button);
+            by_id.insert(id.clone(), card.clone());
             cards.push(card);
         }
         for card in reusable.into_values() {
             self.strip_box.remove(&card.button);
         }
         if cards.is_empty() {
+            self.cards_by_id.borrow_mut().clear();
             self.ids.borrow_mut().clear();
             self.stack.set_visible_child_name("empty");
             self.content.set_visible(false);
@@ -507,6 +530,7 @@ impl Home {
         self.content.set_visible(true);
         self.empty.set_visible(false);
         *self.cards.borrow_mut() = cards;
+        *self.cards_by_id.borrow_mut() = by_id;
         *self.ids.borrow_mut() = ids;
 
         let index = previous
@@ -529,11 +553,12 @@ impl Home {
         // The Home rail is the unfiltered library: every visible game appears,
         // and the most recently played ones move to the front automatically
         // after each launch.
-        games.sort_by(|a, b| {
-            (b.last_played > 0)
-                .cmp(&(a.last_played > 0))
-                .then_with(|| b.last_played.cmp(&a.last_played))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        games.sort_by_cached_key(|game| {
+            (
+                std::cmp::Reverse(game.last_played > 0),
+                std::cmp::Reverse(game.last_played),
+                game.name.to_lowercase(),
+            )
         });
         games.into_iter().map(|game| game.id.clone()).collect()
     }
@@ -587,6 +612,18 @@ impl Home {
         let cards = self.cards.borrow();
         for card in cards.iter().take(last + 1).skip(first) {
             card.load_cover(bp);
+        }
+        // Evict textures well outside the prefetch window so scrolling
+        // through a large library does not retain every visited cover.
+        // The keep range is generous, so normal back-and-forth navigation
+        // within it never reloads.
+        const EVICT_MARGIN_CARDS: usize = 24;
+        let keep_first = first.saturating_sub(EVICT_MARGIN_CARDS);
+        let keep_last = (last + EVICT_MARGIN_CARDS).min(total - 1);
+        for (index, card) in cards.iter().enumerate() {
+            if index < keep_first || index > keep_last {
+                card.unload();
+            }
         }
     }
 
@@ -1326,12 +1363,10 @@ impl Home {
     }
 
     pub(crate) fn apply_artwork(&self, bp: &Rc<BigPicture>, game_id: &str, paths: &ArtworkPaths) {
-        for card in self.cards.borrow().iter() {
-            if card.game_id().as_deref() == Some(game_id)
-                && let Some(icon) = paths.icon.as_deref()
-            {
-                card.apply_icon(icon);
-            }
+        if let Some(icon) = paths.icon.as_deref()
+            && let Some(card) = self.cards_by_id.borrow().get(game_id)
+        {
+            card.apply_icon(icon);
         }
         if self.info_game.borrow().as_deref() == Some(game_id) {
             self.logo
@@ -1340,13 +1375,11 @@ impl Home {
     }
 
     pub(crate) fn apply_thumbnail(&self, game_id: &str, generation: u64, path: Option<&Path>) {
-        for card in self.cards.borrow().iter() {
-            if card.game_id().as_deref() == Some(game_id)
-                && card.generation() == generation
-                && let Some(path) = path
-            {
-                card.apply_thumbnail(path);
-            }
+        if let Some(path) = path
+            && let Some(card) = self.cards_by_id.borrow().get(game_id)
+            && card.generation() == generation
+        {
+            card.apply_thumbnail(path);
         }
     }
 
@@ -1355,12 +1388,10 @@ impl Home {
             return;
         };
         let size = bp.size.get();
-        for card in self.cards.borrow().iter() {
-            if card.game_id().as_deref() == Some(game_id) {
-                card.reload(bp, &game, size.icon_size);
-                if let Some(icon) = bp.asset_paths(game_id).icon {
-                    card.set_asset_icon(&icon);
-                }
+        if let Some(card) = self.cards_by_id.borrow().get(game_id).cloned() {
+            card.reload(bp, &game, size.icon_size);
+            if let Some(icon) = bp.asset_paths(game_id).icon {
+                card.set_asset_icon(&icon);
             }
         }
         if self.info_game.borrow().as_deref() == Some(game_id) {

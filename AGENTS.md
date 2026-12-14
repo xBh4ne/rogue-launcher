@@ -355,7 +355,10 @@ accounts, no logins, no game installation/update management.
   per-game preference through `cover_path_for`, falling back to the other
   stored type when the wanted one is missing.
   Local games may use a custom WINEPREFIX parent folder; imported games do not.
-  Prefix directories are named after the game (slugified, e.g. `moon-sweepers`).
+  Automatic prefix directories are named after the stable game id (slugified,
+  e.g. `steam-413150`), so renaming a game never orphans its prefix; a
+  pre-existing name-based directory (e.g. `moon-sweepers`) is still used when
+  present.
 - Steam import skips Proton builds, runtimes and redistributables. Rescans drop
   Steam/Epic entries whose install folder disappeared: a missing folder under an
   existing parent is pruned, a missing parent is treated as an unmounted drive
@@ -654,17 +657,34 @@ accounts, no logins, no game installation/update management.
   action retries them. Long installs keep the verb list fixed in the status pill
   and show its process spinner until winetricks exits. Failures are logged to
   `logs/winetricks.log` and never block the launch.
-- The desktop and Big Picture both use the bundled Nunito
-  (`assets/fonts/Nunito-Variable.ttf`), with the family in `style.css` and the
-  `.bp-root` rule in `bigpicture.css`. GTK cannot register a font file, so
-  `fonts.rs` copies the bundled file out of the AppImage squashfs into the user
-  cache (a stable, ordinary file instead of a mmap of a random read-only mount),
-  writes a small fontconfig config that includes the system one plus that folder
-  and points `FONTCONFIG_FILE` at it before GTK starts. The AppImage, install
-  script and AUR package all ship the font under
+- The desktop and Big Picture both use the bundled Google Sans static instances
+  (`assets/fonts/GoogleSans-{Regular,Medium,SemiBold,Bold}.ttf`, OFL), with the
+  family in `style.css` and the `.bp-root` rule in `bigpicture.css`. Static
+  instances are bundled instead of the variable font because FreeType lazily
+  decodes the variable font's multi-megabyte `gvar` table on the first glyph of
+  each new style (~9 ms), making the first open of text-heavy dialogs janky.
+  The files cover Latin, Greek, Cyrillic, Vietnamese and punctuation; other
+  scripts fall back to the system font. GTK cannot register a font file, so
+  `fonts.rs` copies the bundled files out of the AppImage squashfs into the
+  user cache (stable, ordinary files instead of a mmap of a random read-only
+  mount), writes a small fontconfig config that includes the system one plus
+  that folder and points `FONTCONFIG_FILE` at it before GTK starts. The
+  AppImage, install script and AUR package all ship the fonts under
   `/usr/share/rogue-launcher/fonts`; the AppImage build unpacks the finished
-  image and compares the font byte-for-byte with the source. Do not introduce
+  image and compares every font byte-for-byte with the source. Do not introduce
   per-widget fonts that bypass it.
+- The desktop palette follows the resolved system GTK/Libadwaita theme
+  (`desktop_theme.rs`): it reads the theme named colours (`@window_bg_color`,
+  `@accent_bg_color`, ...), softly caps surface chroma (<=0.018) and softens the
+  primary-button accent (pastel on dark, lighter on light, foreground contrast
+  >=4.5), preserving existing custom theme tints (e.g. DankMaterialShell) and
+  falling back to a neutral greyscale palette when no chromatic system
+  accent/theme is detected. The generated palette overrides the named colours
+  above `GTK_STYLE_PROVIDER_PRIORITY_USER` and updates live via
+  `AdwStyleManager` signals; Big Picture keeps using its per-game `@dyn_*`
+  palette and must stay untouched. Desktop CSS must use named colours
+  (`@accent_*`, `@warning_color`, `@error_color`, `@lx_cover_bg`) instead of
+  hardcoded hex values.
 - Keep repository text and this file in English.
 
 ## Verification

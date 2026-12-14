@@ -59,16 +59,32 @@ pub struct LaunchPlan {
 /// WINEPREFIX used for a Windows game. A per-game override wins; local games
 /// otherwise use the configured parent folder, and everything else uses the
 /// application data directory.
+///
+/// The automatic directory is derived from the stable game id, not the
+/// display name: renaming a game must not silently move it to a fresh empty
+/// prefix, and two games sharing a display name must not share one prefix.
+/// Prefixes created before this change (named after the display name) are
+/// still found when they already exist on disk.
 pub fn prefix_for(game: &Game, settings: &Settings, dirs: &AppDirs) -> PathBuf {
-    game.prefix.clone().unwrap_or_else(|| {
-        let name = slugify(&game.name);
-        if game.source == Source::Local
-            && let Some(root) = &settings.local_prefix_dir
-        {
-            return root.join(name);
-        }
-        dirs.prefixes_dir().join(name)
-    })
+    if let Some(prefix) = &game.prefix {
+        return prefix.clone();
+    }
+    let parent = if game.source == Source::Local
+        && let Some(root) = &settings.local_prefix_dir
+    {
+        root.clone()
+    } else {
+        dirs.prefixes_dir()
+    };
+    let by_id = parent.join(slugify(&game.id));
+    if by_id.is_dir() {
+        return by_id;
+    }
+    let legacy = parent.join(slugify(&game.name));
+    if legacy.is_dir() {
+        return legacy;
+    }
+    by_id
 }
 
 impl LaunchPlan {
@@ -594,8 +610,33 @@ mod tests {
         let plan = LaunchPlan::build(&game, &settings, &dirs()).unwrap();
         assert_eq!(
             plan.env["WINEPREFIX"],
-            prefixes.join("game").display().to_string()
+            prefixes.join("local-1").display().to_string()
         );
+    }
+
+    #[test]
+    fn prefix_ignores_the_display_name_but_finds_legacy_prefixes() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::paths::AppDirs::from_root(root.path());
+        let settings = Settings::default();
+        let mut game = Game::new(
+            "local:1",
+            "Original Name",
+            crate::model::Source::Local,
+            LaunchMode::Umu,
+        );
+        let by_id = dirs.prefixes_dir().join("local-1");
+        assert_eq!(prefix_for(&game, &settings, &dirs), by_id);
+        // Renaming must not move the prefix.
+        game.name = "Renamed Game".into();
+        assert_eq!(prefix_for(&game, &settings, &dirs), by_id);
+        // A pre-existing legacy (name-based) prefix is still used.
+        let legacy = dirs.prefixes_dir().join("renamed-game");
+        fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(prefix_for(&game, &settings, &dirs), legacy);
+        // Once the id-based prefix exists it wins over the legacy one.
+        fs::create_dir_all(&by_id).unwrap();
+        assert_eq!(prefix_for(&game, &settings, &dirs), by_id);
     }
 
     #[test]

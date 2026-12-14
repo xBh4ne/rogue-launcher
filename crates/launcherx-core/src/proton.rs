@@ -55,9 +55,21 @@ pub enum ProtonError {
     NotFound,
 }
 
+/// Process-wide discovery result. The launcher resolves a Proton on every
+/// Windows launch, and re-scanning Steam's folders each time added a full
+/// filesystem pass to launches for no benefit: installations do not appear
+/// or vanish during a session in practice (the editor's list is the same
+/// startup snapshot).
+static DISCOVERED: std::sync::OnceLock<Vec<ProtonInstallation>> = std::sync::OnceLock::new();
+
 /// Discovers Proton installations from Steam's compatibility tools folders,
-/// Steam's `common` folders and a few well known system locations.
+/// Steam's `common` folders and a few well known system locations. The
+/// result is cached for the process; see [`DISCOVERED`].
 pub fn discover() -> Vec<ProtonInstallation> {
+    DISCOVERED.get_or_init(discover_uncached).clone()
+}
+
+fn discover_uncached() -> Vec<ProtonInstallation> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
         roots.extend([
@@ -109,10 +121,11 @@ pub fn discover() -> Vec<ProtonInstallation> {
     }
 
     let mut installations: Vec<ProtonInstallation> = by_path.into_values().collect();
-    installations.sort_by(|a, b| {
-        b.score()
-            .cmp(&a.score())
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    installations.sort_by_cached_key(|installation| {
+        (
+            std::cmp::Reverse(installation.score()),
+            installation.name.to_lowercase(),
+        )
     });
     installations
 }

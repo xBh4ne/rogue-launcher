@@ -94,9 +94,18 @@ impl Default for Palette {
 
 impl Palette {
     pub fn from_image(image: &DynamicImage) -> Option<Self> {
-        let source = source_color(image)?;
+        // One downscale feeds both the source-colour binning and the luma
+        // sample (each used to resize the full cover again on its own).
+        let small = image
+            .resize_exact(
+                SAMPLE_SIZE,
+                SAMPLE_SIZE,
+                image::imageops::FilterType::Triangle,
+            )
+            .to_rgb8();
+        let source = source_color(&small)?;
         let mut palette = Self::from_source(source);
-        palette.artwork_luma = sample_luma(image);
+        palette.artwork_luma = sample_luma(&small);
         Some(palette)
     }
 
@@ -388,7 +397,7 @@ fn role(generated: Oklch, fallback: u32) -> u32 {
     mix_oklab(generated.to_rgb(), fallback, DYNAMIC_BLEND)
 }
 
-fn contrast_color(generated: Oklch, background: u32, minimum: f64) -> u32 {
+pub(crate) fn contrast_color(generated: Oklch, background: u32, minimum: f64) -> u32 {
     let mut color = generated;
     let background_luma = relative_luminance(background);
     let direction = if background_luma > 0.42 { -1.0 } else { 1.0 };
@@ -429,34 +438,20 @@ fn ensure_contrast_rgb(foreground: u32, background: u32, minimum: f64) -> u32 {
 /// Mean OKLab lightness of the artwork, sampled once on the worker together
 /// with the palette. Used by the detail scrim to stay discreet on dark art and
 /// slightly stronger on bright art.
-fn sample_luma(image: &DynamicImage) -> f64 {
-    let small = image
-        .resize_exact(
-            SAMPLE_SIZE,
-            SAMPLE_SIZE,
-            image::imageops::FilterType::Triangle,
-        )
-        .to_rgb8();
+fn sample_luma(small: &image::RgbImage) -> f64 {
     let mut sum = 0.0;
-    for (_, _, pixel) in small.enumerate_pixels() {
+    for pixel in small.pixels() {
         let rgb = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
         sum += Oklab::from_rgb(rgb).l;
     }
     sum / (SAMPLE_SIZE * SAMPLE_SIZE) as f64
 }
 
-fn source_color(image: &DynamicImage) -> Option<Oklch> {
-    let small = image
-        .resize_exact(
-            SAMPLE_SIZE,
-            SAMPLE_SIZE,
-            image::imageops::FilterType::Triangle,
-        )
-        .to_rgb8();
+fn source_color(small: &image::RgbImage) -> Option<Oklch> {
     let mut bins: HashMap<u16, (f64, f64, f64, f64)> = HashMap::new();
     let mut all_weight = 0.0;
     let mut all = (0.0, 0.0, 0.0);
-    for (_, _, pixel) in small.enumerate_pixels() {
+    for pixel in small.pixels() {
         let rgb = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
         let color = Oklch::from_rgb(rgb);
         if color.l < 0.08 || color.l > 0.94 || color.c < 0.025 {
@@ -492,15 +487,15 @@ fn source_color(image: &DynamicImage) -> Option<Oklch> {
     (source.c >= 0.018).then_some(source)
 }
 
-#[derive(Clone, Copy)]
-struct Oklch {
-    l: f64,
-    c: f64,
-    h: f64,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Oklch {
+    pub(crate) l: f64,
+    pub(crate) c: f64,
+    pub(crate) h: f64,
 }
 
 impl Oklch {
-    fn from_rgb(rgb: u32) -> Self {
+    pub(crate) fn from_rgb(rgb: u32) -> Self {
         let lab = Oklab::from_rgb(rgb);
         let c = lab.a.hypot(lab.b);
         let h = if c < 1e-6 {
@@ -511,7 +506,7 @@ impl Oklch {
         Self { l: lab.l, c, h }
     }
 
-    fn to_rgb(self) -> u32 {
+    pub(crate) fn to_rgb(self) -> u32 {
         let radians = self.h.to_radians();
         let mut chroma = self.c.clamp(0.0, DYNAMIC_MAX_CHROMA);
         for _ in 0..12 {
@@ -635,7 +630,7 @@ fn relative_luminance(rgb: u32) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-fn contrast_ratio(a: u32, b: u32) -> f64 {
+pub(crate) fn contrast_ratio(a: u32, b: u32) -> f64 {
     let a = relative_luminance(a);
     let b = relative_luminance(b);
     let (light, dark) = if a > b { (a, b) } else { (b, a) };

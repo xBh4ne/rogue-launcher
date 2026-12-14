@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -176,7 +176,9 @@ struct ViewEntry {
     visible: bool,
     last_played: i64,
     added: i64,
+    /// Lowercased name, reused across rebuilds while `raw_name` is unchanged.
     name: String,
+    raw_name: String,
 }
 
 impl ViewEntry {
@@ -241,6 +243,11 @@ pub struct AppState {
     pub search: String,
     /// File monitors are kept alive here.
     pub monitors: Vec<gio::FileMonitor>,
+    /// Path set the current monitors (and folder watcher) were built for;
+    /// an unchanged set after a scan keeps the existing monitors instead of
+    /// tearing down and recreating every watch on the main thread.
+    pub monitor_paths: Vec<PathBuf>,
+    pub monitor_scan_local: bool,
     /// Running games, keyed by game id, with their process state.
     running: BTreeMap<String, TrackedGame>,
 }
@@ -295,6 +302,10 @@ pub struct Ui {
     cover_quiet: Cell<bool>,
     /// Scans that arrive while another update runs are replayed afterwards.
     pending_auto_covers: RefCell<Vec<Game>>,
+    /// Cached cover-source index for dialog reads; reloaded from disk only
+    /// when its stamp changed (one stat), instead of re-parsing the whole
+    /// JSON file on every editor open/save.
+    cover_sources: RefCell<Option<launcherx_core::cover_sources::CoverSources>>,
     /// Single asset worker, shared with Big Picture so newly imported games
     /// get heroes/logos/icons even before the console view is opened.
     pub(crate) artwork_fetcher: ArtworkFetcher,
@@ -312,6 +323,13 @@ pub struct Ui {
     view: RefCell<HashMap<String, ViewEntry>>,
     cover_index: RefCell<CoverIndex>,
     pending_covers: RefCell<VecDeque<PendingCover>>,
+    /// Tile ids not yet built, in library order. Building every tile before
+    /// the first frame made startup with a large library block for nearly a
+    /// second; tiles now appear a chunk per frame (like covers already do).
+    pending_tiles: RefCell<VecDeque<String>>,
+    pending_tile_set: RefCell<HashSet<String>>,
+    pending_order: RefCell<Vec<String>>,
+    tile_chunk_scheduled: Cell<bool>,
     animations: RefCell<AnimScheduler>,
     /// Animations start shortly after the window appears, so decoding heavy
     /// covers never competes with the first paint.
@@ -319,6 +337,10 @@ pub struct Ui {
     /// Modal dialogs pause playback so they stay responsive and the GPU is not
     /// busy animating covers nobody can see.
     animations_paused: Cell<u32>,
+    /// Animation keys that were starting/playing/queued when the first modal
+    /// paused playback; resume requeues exactly this set instead of every
+    /// animated tile in the library.
+    paused_animation_keys: RefCell<Vec<String>>,
     /// One-shot wakeup that applies the offscreen grace even when the user
     /// stops scrolling right after a cover leaves the prefetch area.
     retune_pending: Rc<RefCell<Option<glib::SourceId>>>,
@@ -341,6 +363,9 @@ pub struct Ui {
     /// Bumped whenever the desktop rebuilds its view. Big Picture uses it to
     /// refresh lazily without sharing widget code.
     pub(crate) content_generation: Cell<u64>,
+    /// Set when a rebuild was deferred while Big Picture was visible; the
+    /// exit path rebuilds the desktop only when this is set.
+    pub(crate) defer_rebuild_needed: Cell<bool>,
     /// While Big Picture is visible, the hidden desktop is not rebuilt: doing
     /// so would create hundreds of tiles and textures nobody can see.
     pub(crate) defer_desktop: Cell<bool>,
@@ -399,7 +424,6 @@ pub fn activate(
     if let Some(warning) = loaded_library.warning {
         warnings.push(warning);
     }
-
     let state = AppState {
         dirs: dirs.clone(),
         settings: loaded_settings.settings,
@@ -408,6 +432,8 @@ pub fn activate(
         filter: Filter::All,
         search: String::new(),
         monitors: Vec::new(),
+        monitor_paths: Vec::new(),
+        monitor_scan_local: false,
         running: BTreeMap::new(),
     };
 
@@ -711,6 +737,7 @@ pub fn activate(
         cover_running: Cell::new(false),
         cover_quiet: Cell::new(false),
         pending_auto_covers: RefCell::new(Vec::new()),
+        cover_sources: RefCell::new(None),
         artwork_fetcher,
         exe_prompt_queue: RefCell::new(Vec::new()),
         exe_prompt_open: Cell::new(false),
@@ -722,9 +749,14 @@ pub fn activate(
         view: RefCell::new(HashMap::new()),
         cover_index: RefCell::new(cover_index),
         pending_covers: RefCell::new(VecDeque::new()),
+        pending_tiles: RefCell::new(VecDeque::new()),
+        pending_tile_set: RefCell::new(HashSet::new()),
+        pending_order: RefCell::new(Vec::new()),
+        tile_chunk_scheduled: Cell::new(false),
         animations: RefCell::new(AnimScheduler::default()),
         animations_ready: Cell::new(false),
         animations_paused: Cell::new(0),
+        paused_animation_keys: RefCell::new(Vec::new()),
         retune_pending: Rc::new(RefCell::new(None)),
         anim_cache_dir,
         preview_animations: RefCell::new(HashMap::new()),
@@ -737,6 +769,7 @@ pub fn activate(
         desktop_gamepad_watch: RefCell::new(None),
         content_generation: Cell::new(0),
         defer_desktop: Cell::new(false),
+        defer_rebuild_needed: Cell::new(false),
         app_stack,
         settings_save: RefCell::new(None),
         library_save: RefCell::new(None),
@@ -1373,6 +1406,7 @@ impl Ui {
         self.content_generation
             .set(self.content_generation.get() + 1);
         if self.defer_desktop.get() {
+            self.defer_rebuild_needed.set(true);
             // Big Picture is on screen. Rebuild its visible page directly
             // instead of polling the generation from a timer; building the
             // hidden desktop now would waste CPU and memory. It is rebuilt
@@ -1382,6 +1416,7 @@ impl Ui {
             }
             return;
         }
+        self.defer_rebuild_needed.set(false);
         // Tiles are created once and then reused: switching category or
         // searching only re-filters and re-sorts them, so no cover is decoded
         // again and scrolling position survives.
@@ -1389,6 +1424,7 @@ impl Ui {
         self.rebuild_view();
         self.update_category_counts();
         let ordered = self.ordered_visible();
+        *self.pending_order.borrow_mut() = ordered.clone();
         self.apply_grid_order(&ordered);
 
         let count = self
@@ -1440,15 +1476,22 @@ impl Ui {
     /// sort callbacks then only do hash lookups instead of scanning the library
     /// and allocating lowercase names for every comparison.
     fn rebuild_view(&self) {
-        let mut view = HashMap::new();
+        // Reuse the previous snapshot: lowercasing every name on every
+        // search keystroke or category switch dominated rebuild time on
+        // large libraries. Entries for vanished/hidden games are retained
+        // out below.
+        let mut view = std::mem::take(&mut *self.view.borrow_mut());
         {
             let state = self.state.borrow();
             let needle = state.search.trim().to_lowercase();
-            view.reserve(state.library.games().len());
-            for game in state.library.games() {
+            let games = state.library.games();
+            view.reserve(games.len());
+            let mut seen: HashSet<&str> = HashSet::with_capacity(games.len());
+            for game in games {
                 if game.hidden {
                     continue;
                 }
+                seen.insert(game.id.as_str());
                 let source_ok = match state.filter {
                     Filter::All => true,
                     Filter::Steam => game.source == Source::Steam,
@@ -1456,18 +1499,22 @@ impl Ui {
                     Filter::Local => game.source == Source::Local,
                     Filter::Fixed => game.online_fix,
                 };
-                let name = game.name.to_lowercase();
-                let visible = source_ok && (needle.is_empty() || name.contains(&needle));
-                view.insert(
-                    game.id.clone(),
-                    ViewEntry {
-                        visible,
-                        last_played: game.last_played,
-                        added: game.added,
-                        name,
-                    },
-                );
+                let entry = view.entry(game.id.clone()).or_insert_with(|| ViewEntry {
+                    visible: false,
+                    last_played: 0,
+                    added: 0,
+                    name: String::new(),
+                    raw_name: String::new(),
+                });
+                if entry.raw_name != game.name {
+                    entry.raw_name = game.name.clone();
+                    entry.name = game.name.to_lowercase();
+                }
+                entry.visible = source_ok && (needle.is_empty() || entry.name.contains(&needle));
+                entry.last_played = game.last_played;
+                entry.added = game.added;
             }
+            view.retain(|id, _| seen.contains(id.as_str()));
         }
         *self.view.borrow_mut() = view;
     }
@@ -1545,15 +1592,22 @@ impl Ui {
                 tile.child.set_visible(want);
             }
         }
-        let mut current: Vec<String> = Vec::with_capacity(ordered.len());
+        // Compare by widget pointer instead of allocating every visible
+        // tile's name on each rebuild.
+        let mut current: Vec<usize> = Vec::with_capacity(ordered.len());
         let mut child = self.grid.first_child();
         while let Some(widget) = child {
             if widget.is_visible() {
-                current.push(widget.widget_name().to_string());
+                current.push(widget.as_ptr() as usize);
             }
             child = widget.next_sibling();
         }
-        if current.len() == ordered.len() && current.iter().zip(ordered).all(|(a, b)| a == b) {
+        let expected: Vec<usize> = ordered
+            .iter()
+            .filter_map(|id| tiles.get(id))
+            .map(|tile| tile.child.as_ptr() as usize)
+            .collect();
+        if current == expected {
             return;
         }
         for id in ordered {
@@ -1571,21 +1625,35 @@ impl Ui {
     }
 
     fn sync_tiles(self: &Rc<Self>) {
-        let stale: Vec<String> = {
+        // One pass over the library: collect new tiles and stale ids, and
+        // keep labels in sync on the way. (This used to be three passes,
+        // each cloning ids or whole games, on every keystroke.)
+        let (additions, stale): (Vec<String>, Vec<String>) = {
             let state = self.state.borrow();
-            let ids: HashSet<&str> = state
-                .library
-                .games()
-                .iter()
-                .filter(|game| !game.hidden)
-                .map(|game| game.id.as_str())
-                .collect();
             let tiles = self.tiles.borrow();
-            tiles
+            let games = state.library.games();
+            let mut seen: HashSet<&str> = HashSet::with_capacity(games.len());
+            let mut additions = Vec::new();
+            for game in games {
+                if game.hidden {
+                    continue;
+                }
+                seen.insert(game.id.as_str());
+                match tiles.get(&game.id) {
+                    Some(tile) => {
+                        if tile.name.label() != game.name.as_str() {
+                            tile.name.set_label(&game.name);
+                        }
+                    }
+                    None => additions.push(game.id.clone()),
+                }
+            }
+            let stale = tiles
                 .keys()
-                .filter(|id| !ids.contains(id.as_str()))
+                .filter(|id| !seen.contains(id.as_str()))
                 .cloned()
-                .collect()
+                .collect();
+            (additions, stale)
         };
         for id in stale {
             if let Some(tile) = self.tiles.borrow_mut().remove(&id) {
@@ -1594,32 +1662,64 @@ impl Ui {
                 self.grid.remove(&tile.child);
             }
         }
+        for id in additions {
+            let mut set = self.pending_tile_set.borrow_mut();
+            if set.insert(id.clone()) {
+                self.pending_tiles.borrow_mut().push_back(id);
+            }
+        }
+        self.process_tile_chunk();
+    }
 
-        let additions: Vec<Game> = {
+    /// Builds at most one frame's worth of pending tiles. When the queue
+    /// drains, the latest rebuild order is applied so the grid ends up
+    /// exactly as a synchronous build would leave it.
+    fn process_tile_chunk(self: &Rc<Self>) {
+        const CHUNK: usize = 32;
+        let chunk: Vec<String> = {
+            let mut pending = self.pending_tiles.borrow_mut();
+            let mut set = self.pending_tile_set.borrow_mut();
+            let mut chunk = Vec::with_capacity(CHUNK);
+            while chunk.len() < CHUNK {
+                let Some(id) = pending.pop_front() else {
+                    break;
+                };
+                set.remove(&id);
+                chunk.push(id);
+            }
+            chunk
+        };
+        if chunk.is_empty() {
+            return;
+        }
+        let games: Vec<Game> = {
             let state = self.state.borrow();
-            let tiles = self.tiles.borrow();
-            state
-                .library
-                .games()
+            chunk
                 .iter()
-                .filter(|game| !game.hidden && !tiles.contains_key(&game.id))
-                .cloned()
+                .filter_map(|id| state.library.game(id).filter(|game| !game.hidden).cloned())
                 .collect()
         };
-        for game in additions {
+        for game in games {
+            if self.tiles.borrow().contains_key(&game.id) {
+                continue;
+            }
             let child = make_tile(self, &game);
             self.grid.append(&child);
         }
-
-        // Keep labels in sync without cloning games or rebuilding widgets.
-        let state = self.state.borrow();
-        let tiles = self.tiles.borrow();
-        for game in state.library.games() {
-            if let Some(tile) = tiles.get(&game.id)
-                && tile.name.label() != game.name.as_str()
-            {
-                tile.name.set_label(&game.name);
+        if self.pending_tiles.borrow().is_empty() {
+            let order = self.pending_order.borrow().clone();
+            if !order.is_empty() {
+                self.apply_grid_order(&order);
             }
+        } else if !self.tile_chunk_scheduled.replace(true) {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_millis(0), move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                ui.tile_chunk_scheduled.set(false);
+                ui.process_tile_chunk();
+            });
         }
     }
 
@@ -1754,10 +1854,44 @@ impl Ui {
 
     /// Reloads every cover in place, e.g. after switching between static and
     /// animated artwork. Tiles and rows are kept, so only the images change.
+    /// Paths are resolved in one pass under a single state/index borrow
+    /// instead of cloning each game and re-borrowing twice per tile.
     pub fn reload_all_covers(self: &Rc<Self>) {
-        let ids: Vec<String> = self.tiles.borrow().keys().cloned().collect();
-        for id in ids {
-            self.reload_cover_tile(&id);
+        let resolved: Vec<(String, Option<PathBuf>, bool)> = {
+            let state = self.state.borrow();
+            let index = self.cover_index.borrow();
+            let tiles = self.tiles.borrow();
+            let global = state.settings.cover_type;
+            state
+                .library
+                .games()
+                .iter()
+                .filter(|game| tiles.contains_key(&game.id))
+                .map(|game| {
+                    let animated_setting = game.desktop_cover_type(global) == CoverType::Animated;
+                    let desired = cover_path_for(&index, game, animated_setting);
+                    let animated = animated_setting
+                        && desired
+                            .as_ref()
+                            .is_some_and(|path| animated::is_animated_path(path));
+                    (game.id.clone(), desired, animated)
+                })
+                .collect()
+        };
+        for (id, desired, animated) in resolved {
+            if let Some(tile) = self.tiles.borrow().get(&id) {
+                *tile.cover_path.borrow_mut() = None;
+                tile.animated.set(false);
+                tile.animating.set(false);
+                tile.generation.fetch_add(1, Ordering::SeqCst);
+                tile.picture.set_file(None::<&gio::File>);
+                tile.picture.set_paintable(None::<&gtk::gdk::Texture>);
+            }
+            bigpicture::cover_changed(self, &id);
+            match desired {
+                Some(path) => self.load_cover(&id, path, animated),
+                None => self.clear_cover(&id),
+            }
         }
     }
 
@@ -1833,6 +1967,10 @@ impl Ui {
     /// Adds an animation to the queue, replacing a pending entry for the same
     /// tile, then starts as many workers as the budget allows.
     fn queue_animation(self: &Rc<Self>, task: AnimTask) {
+        self.queue_animation_inner(task, true);
+    }
+
+    fn queue_animation_inner(self: &Rc<Self>, task: AnimTask, pump: bool) {
         {
             let mut scheduler = self.animations.borrow_mut();
             if let Some(existing) = scheduler.queue.iter_mut().find(|item| item.key == task.key) {
@@ -1841,7 +1979,9 @@ impl Ui {
                 scheduler.queue.push_back(task);
             }
         }
-        self.pump_animations();
+        if pump {
+            self.pump_animations();
+        }
     }
 
     fn pump_animations(self: &Rc<Self>) {
@@ -1925,18 +2065,58 @@ impl Ui {
         let paused = self.animations_paused.get();
         self.animations_paused.set(paused + 1);
         if paused == 0 {
+            // Snapshot the active set before tearing it down so resume only
+            // restarts what was actually running (plus queued tasks), not
+            // every animated tile in the library.
+            let keys: Vec<String> = {
+                let scheduler = self.animations.borrow();
+                let mut keys: Vec<String> = scheduler
+                    .starting
+                    .values()
+                    .chain(scheduler.playing.values())
+                    .cloned()
+                    .collect();
+                for task in &scheduler.queue {
+                    if !keys.contains(&task.key) {
+                        keys.push(task.key.clone());
+                    }
+                }
+                keys
+            };
+            *self.paused_animation_keys.borrow_mut() = keys;
             self.stop_all_animations();
         }
     }
 
-    /// Resumes the animation of every visible animated cover.
+    /// Resumes the animations that were active when playback paused. Tiles
+    /// that scroll into view later are queued by the usual cover-load and
+    /// retune paths.
     pub fn resume_animations(self: &Rc<Self>) {
         let paused = self.animations_paused.get();
         self.animations_paused.set(paused.saturating_sub(1));
         if paused > 1 {
             return;
         }
-        self.requeue_visible_animations();
+        let keys = std::mem::take(&mut *self.paused_animation_keys.borrow_mut());
+        if keys.is_empty() {
+            // Paused before anything had started (e.g. a dialog in the first
+            // frames): fall back to the full visible requeue.
+            self.requeue_visible_animations();
+        } else {
+            let size = self.state.borrow().settings.cover_size;
+            let (width, height) = cover_dims(size);
+            for key in &keys {
+                let still_animated = self
+                    .tiles
+                    .borrow()
+                    .get(key)
+                    .is_some_and(|tile| tile.animated.get());
+                if still_animated {
+                    self.requeue_animation_sized(key, width, height, false);
+                }
+            }
+            self.pump_animations();
+        }
         self.retune_animations();
     }
 
@@ -2035,6 +2215,24 @@ impl Ui {
         for key in keys {
             self.requeue_animation(&key);
         }
+    }
+
+    /// Runs `f` against the cached cover-source index, reloading it from
+    /// disk only when another writer changed the file.
+    pub(crate) fn with_cover_sources<R>(
+        &self,
+        f: impl FnOnce(&launcherx_core::cover_sources::CoverSources) -> R,
+    ) -> R {
+        let mut slot = self.cover_sources.borrow_mut();
+        if slot.is_none() {
+            let dirs = self.state.borrow().dirs.clone();
+            *slot = Some(launcherx_core::cover_sources::CoverSources::open(
+                launcherx_core::cover_sources::sources_file(&dirs),
+            ));
+        }
+        let sources = slot.as_mut().expect("just initialized");
+        sources.reload_if_changed();
+        f(sources)
     }
 
     /// Debounced settings write used by dialogs (sliders and text fields can
@@ -2193,6 +2391,10 @@ impl Ui {
     fn requeue_animation(self: &Rc<Self>, key: &str) {
         let size = self.state.borrow().settings.cover_size;
         let (width, height) = cover_dims(size);
+        self.requeue_animation_sized(key, width, height, true);
+    }
+
+    fn requeue_animation_sized(self: &Rc<Self>, key: &str, width: i32, height: i32, pump: bool) {
         let task = {
             let tiles = self.tiles.borrow();
             tiles.get(key).and_then(|tile| {
@@ -2210,7 +2412,7 @@ impl Ui {
             })
         };
         if let Some(task) = task {
-            self.queue_animation(task);
+            self.queue_animation_inner(task, pump);
         }
     }
 
@@ -2354,8 +2556,10 @@ impl Ui {
     pub fn setup_monitors(self: &Rc<Self>) {
         let mut paths = Vec::new();
         let mut local_roots: Vec<PathBuf> = Vec::new();
+        let scan_local;
         {
             let state = self.state.borrow();
+            scan_local = state.settings.scan_local;
             if state.settings.scan_local {
                 local_roots = state.settings.local_library_dirs.clone();
             }
@@ -2385,6 +2589,16 @@ impl Ui {
         }
         paths.sort();
         paths.dedup();
+        // After most scans the watched set is identical: keep the existing
+        // monitors (and folder watcher) instead of tearing down and
+        // recreating every watch on the main thread.
+        {
+            let state = self.state.borrow();
+            if state.monitor_paths == paths && state.monitor_scan_local == scan_local {
+                return;
+            }
+        }
+        let desired_paths = paths.clone();
 
         let debounce: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         let mut monitors = Vec::new();
@@ -2425,7 +2639,12 @@ impl Ui {
             });
             monitors.push(monitor);
         }
-        self.state.borrow_mut().monitors = monitors;
+        {
+            let mut state = self.state.borrow_mut();
+            state.monitors = monitors;
+            state.monitor_paths = desired_paths;
+            state.monitor_scan_local = scan_local;
+        }
         self.spawn_folder_watcher(local_roots);
     }
 
@@ -2563,15 +2782,15 @@ impl Ui {
                 state.settings.cover_type.grid_type(),
             )
         };
-        let sources_path = launcherx_core::cover_sources::sources_file(&dirs);
-        let sources = launcherx_core::cover_sources::CoverSources::open(&sources_path);
         let now = util::now_unix();
         let mut seen = std::collections::HashSet::new();
-        let games: Vec<Game> = games
-            .into_iter()
-            .filter(|game| seen.insert(game.id.clone()))
-            .filter(|game| sources.should_query(&game.id, force, now))
-            .collect();
+        let games: Vec<Game> = self.with_cover_sources(|sources| {
+            games
+                .into_iter()
+                .filter(|game| seen.insert(game.id.clone()))
+                .filter(|game| sources.should_query(&game.id, force, now))
+                .collect()
+        });
         if games.is_empty() {
             if !quiet {
                 self.status_service.notify(
@@ -3285,11 +3504,10 @@ impl Ui {
             Job::CoverColors {
                 game_id,
                 generation,
-                colors,
                 palette,
             } => {
                 if let Some(bp) = self.big_picture() {
-                    bp.apply_cover_colors(&game_id, generation, colors, palette);
+                    bp.apply_cover_colors(&game_id, generation, palette);
                 }
             }
             Job::Artwork {
@@ -3524,18 +3742,13 @@ impl Ui {
     /// them; a game that no enabled source can cover any more is left empty,
     /// which is what makes disabling a provider actually remove its art.
     pub fn refresh_covers(self: &Rc<Self>) {
-        let (games, manual) = {
-            let state = self.state.borrow();
-            let sources = launcherx_core::cover_sources::CoverSources::open(
-                launcherx_core::cover_sources::sources_file(&state.dirs),
-            );
-            let games = state.library.games().to_vec();
-            let manual = games
+        let games = self.state.borrow().library.games().to_vec();
+        let manual = self.with_cover_sources(|sources| {
+            games
                 .iter()
                 .filter(|game| sources.is_manual(&game.id))
-                .count();
-            (games, manual)
-        };
+                .count()
+        });
         if games.is_empty() {
             self.status_service.notify(
                 crate::status::StatusLevel::Info,
@@ -3855,6 +4068,191 @@ struct CoverOptions {
     prune: bool,
 }
 
+/// Maximum number of games processed simultaneously by a cover update.
+const COVER_WORKERS: usize = 4;
+/// Minimum spacing between game starts across all workers. Four workers
+/// overlap network latency while the shared gate keeps the request rate
+/// polite for the public Steam/SteamGridDB endpoints.
+const COVER_START_INTERVAL: Duration = Duration::from_millis(100);
+
+enum CoverGameOutcome {
+    /// Manual cover appeared while the update was running: leave it alone.
+    Skipped,
+    Found {
+        provider: String,
+    },
+    Missing {
+        not_found: bool,
+        error: bool,
+    },
+    Cancelled,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_cover_game(
+    game: &Game,
+    configs: &[launcherx_core::providers::ProviderConfig],
+    dirs: &AppDirs,
+    grid: launcherx_core::sgdb::GridType,
+    prune: bool,
+    providers_ready: bool,
+    cancel: &AtomicBool,
+    sources: &Mutex<launcherx_core::cover_sources::CoverSources>,
+    tx: &jobs::Sender,
+) -> CoverGameOutcome {
+    use launcherx_core::cover_sources::{CoverOutcome, CoverSources};
+    use launcherx_core::providers;
+
+    let is_manual = |sources: &Mutex<CoverSources>| {
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.reload_if_changed();
+        guard.is_manual(&game.id)
+    };
+    let record_missing = |sources: &Mutex<CoverSources>, outcome| {
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.reload_if_changed();
+        guard.record_missing(&game.id, outcome);
+    };
+
+    if is_manual(sources) {
+        return CoverGameOutcome::Skipped;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return CoverGameOutcome::Cancelled;
+    }
+    let search_game = providers::cover_search_game(game);
+    let result = providers::fetch_with_fallback_for_grid(
+        &search_game,
+        configs,
+        // Providers are always tried in order: a missing cover in the
+        // first source must never stop the next one.
+        true,
+        cancel,
+        grid,
+        |_| {},
+    );
+    // Stop before starting another download: cancellation must not launch
+    // new work just because the previous request had already completed.
+    if cancel.load(Ordering::Relaxed) {
+        return CoverGameOutcome::Cancelled;
+    }
+
+    if let Some(candidate) = result.candidate.as_ref() {
+        if is_manual(sources) {
+            return CoverGameOutcome::Skipped;
+        }
+        match providers::download_candidate(candidate, game, dirs) {
+            Ok(path) => {
+                {
+                    let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+                    guard.reload_if_changed();
+                    guard.record_found(
+                        &game.id,
+                        candidate.provider,
+                        &candidate.url,
+                        &path,
+                        &candidate.resource_id,
+                    );
+                }
+                let _ = tx.send(Job::Cover {
+                    game_id: game.id.clone(),
+                    path: Some(path),
+                    error: None,
+                });
+                return CoverGameOutcome::Found {
+                    provider: candidate.provider.label().to_string(),
+                };
+            }
+            Err(error) => {
+                record_missing(sources, CoverOutcome::Error);
+                tracing::warn!(
+                    "cover download failed game={:?} provider={} reason={}",
+                    game.name,
+                    candidate.provider,
+                    error
+                );
+                let _ = tx.send(Job::Cover {
+                    game_id: game.id.clone(),
+                    path: None,
+                    error: Some(error.to_string()),
+                });
+                return CoverGameOutcome::Missing {
+                    not_found: false,
+                    error: true,
+                };
+            }
+        }
+    }
+
+    if let Some(url) = game.cover_url.as_ref() {
+        // Epic catalog art is a direct URL and does not belong to a provider;
+        // it is the last automatic fallback.
+        match covers::download_url(url, game, dirs) {
+            Ok(path) => {
+                let _ = tx.send(Job::Cover {
+                    game_id: game.id.clone(),
+                    path: Some(path),
+                    error: None,
+                });
+                return CoverGameOutcome::Found {
+                    provider: "Epic Games".to_string(),
+                };
+            }
+            Err(error) => {
+                record_missing(sources, CoverOutcome::Error);
+                tracing::warn!(
+                    "catalog cover download failed game={:?} reason={}",
+                    game.name,
+                    error
+                );
+                let _ = tx.send(Job::Cover {
+                    game_id: game.id.clone(),
+                    path: None,
+                    error: Some(error.to_string()),
+                });
+                return CoverGameOutcome::Missing {
+                    not_found: false,
+                    error: true,
+                };
+            }
+        }
+    }
+
+    if !providers_ready && !prune {
+        // No enabled provider has credentials: this is a configuration
+        // error, not a "no cover exists" result. A full refresh still clears
+        // the cover, because nothing is left that could supply it.
+        record_missing(sources, CoverOutcome::Error);
+        return CoverGameOutcome::Missing {
+            not_found: false,
+            error: true,
+        };
+    }
+    if result.has_errors() {
+        // Do not turn a failed request into a quiet "not found".
+        record_missing(sources, CoverOutcome::Error);
+        return CoverGameOutcome::Missing {
+            not_found: false,
+            error: true,
+        };
+    }
+    record_missing(sources, CoverOutcome::NotFound);
+    if prune {
+        // A full refresh must not leave a cover from a provider the user
+        // disabled, and must not keep art nobody can find.
+        covers::remove_all(dirs, &game.id);
+        let _ = tx.send(Job::Cover {
+            game_id: game.id.clone(),
+            path: None,
+            error: None,
+        });
+    }
+    CoverGameOutcome::Missing {
+        not_found: true,
+        error: false,
+    }
+}
+
 fn run_cover_update(
     games: Vec<Game>,
     dirs: AppDirs,
@@ -3864,8 +4262,7 @@ fn run_cover_update(
     tx: jobs::Sender,
 ) {
     let CoverOptions { grid, prune } = options;
-    use launcherx_core::cover_sources::{self, CoverOutcome};
-    use launcherx_core::providers::{self, ProviderEvent};
+    use launcherx_core::cover_sources::{self, CoverSources};
 
     let started = std::time::Instant::now();
     let total = games.len();
@@ -3877,7 +4274,6 @@ fn run_cover_update(
         errors: 0,
     };
     let mut sources_used: BTreeMap<String, usize> = BTreeMap::new();
-    let mut missing: Vec<(String, String)> = Vec::new();
     let mut cancelled = false;
     let providers_ready = configs
         .iter()
@@ -3889,173 +4285,134 @@ fn run_cover_update(
     emit_cover_progress(&tx, &tally);
     // Keep the source metadata in memory for the whole run: opening and
     // rewriting the whole JSON file for every game made a large refresh
-    // needlessly slow. The file is only reloaded when the cover manager wrote
-    // to it, so a user selection made during the run still wins.
+    // needlessly slow. A mutex serialises the short read/write sections while
+    // workers download covers in parallel; the file is only reloaded when the
+    // cover manager wrote to it, so a user selection made during the run wins.
     let sources_path = cover_sources::sources_file(&dirs);
-    let mut sources = cover_sources::CoverSources::open(&sources_path);
+    let sources = Arc::new(Mutex::new(CoverSources::open(&sources_path)));
+    let queue: std::collections::VecDeque<(usize, Game)> = games.into_iter().enumerate().collect();
+    let queue = Mutex::new(queue);
+    let gate = Mutex::new(std::time::Instant::now());
+    let workers = COVER_WORKERS.min(total.max(1));
 
-    for game in games {
-        if cancel.load(Ordering::Relaxed) {
-            cancelled = true;
-            break;
-        }
-        // The user may have picked a manual cover while a previous game was
-        // being processed. Never overwrite it.
-        sources.reload_if_changed();
-        if sources.is_manual(&game.id) {
-            tally.done += 1;
-            emit_cover_progress(&tx, &tally);
-            continue;
-        }
-        let mut active_provider: Option<String> = None;
-        emit_cover_progress(&tx, &tally);
-        let search_game = providers::cover_search_game(&game);
-        let result = providers::fetch_with_fallback_for_grid(
-            &search_game,
-            &configs,
-            // Providers are always tried in order: a missing cover in the
-            // first source must never stop the next one.
-            true,
-            &cancel,
-            grid,
-            |event| {
-                if let ProviderEvent::Started(kind) = event {
-                    active_provider = Some(kind.label().to_string());
-                    emit_cover_progress(&tx, &tally);
-                }
-            },
-        );
-
-        // Stop before starting another download: cancellation must not launch
-        // new work just because the previous request had already completed.
-        if cancel.load(Ordering::Relaxed) {
-            cancelled = true;
-            break;
-        }
-
-        let mut got_cover = false;
-        // Only a genuine "nothing found" may clear an existing cover. A failed
-        // download or a network error must never delete working artwork.
-        let mut nothing_found = false;
-        if let Some(candidate) = result.candidate.as_ref() {
-            sources.reload_if_changed();
-            if sources.is_manual(&game.id) {
-                // A manual cover was chosen during the search: keep it.
-                got_cover = true;
-            } else {
-                emit_cover_progress(&tx, &tally);
-                match providers::download_candidate(candidate, &game, &dirs) {
-                    Ok(path) => {
-                        tally.found += 1;
-                        got_cover = true;
-                        *sources_used
-                            .entry(candidate.provider.label().to_string())
-                            .or_default() += 1;
-                        sources.record_found(
-                            &game.id,
-                            candidate.provider,
-                            &candidate.url,
-                            &path,
-                            &candidate.resource_id,
-                        );
-                        let _ = sources.save();
-                        let _ = tx.send(Job::Cover {
-                            game_id: game.id.clone(),
-                            path: Some(path),
-                            error: None,
-                        });
+    let missing_entries: Vec<(usize, String, String)> = std::thread::scope(|scope| {
+        let (result_tx, result_rx) =
+            std::sync::mpsc::channel::<(usize, String, String, CoverGameOutcome)>();
+        for _ in 0..workers {
+            let result_tx = result_tx.clone();
+            let queue = &queue;
+            let gate = &gate;
+            let sources = &sources;
+            let cancel = &cancel;
+            let tx_worker = tx.clone();
+            let configs = &configs;
+            let dirs = &dirs;
+            scope.spawn(move || {
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
                     }
-                    Err(error) => {
-                        tally.errors += 1;
-                        sources.record_missing(&game.id, CoverOutcome::Error);
-                        let _ = sources.save();
-                        tracing::warn!(
-                            "cover download failed game={:?} provider={} reason={}",
-                            game.name,
-                            candidate.provider,
-                            error
-                        );
-                        let _ = tx.send(Job::Cover {
-                            game_id: game.id.clone(),
-                            path: None,
-                            error: Some(error.to_string()),
-                        });
+                    let start = {
+                        let mut gate = gate.lock().unwrap_or_else(|poison| poison.into_inner());
+                        let now = std::time::Instant::now();
+                        let start = if *gate > now { *gate } else { now };
+                        *gate = start + COVER_START_INTERVAL;
+                        start
+                    };
+                    let now = std::time::Instant::now();
+                    if start > now {
+                        std::thread::sleep(start - now);
                     }
-                }
-            }
-        } else if let Some(url) = game.cover_url.as_ref() {
-            // Epic catalog art is a direct URL and does not belong to a
-            // provider; it is the last automatic fallback.
-            match covers::download_url(url, &game, &dirs) {
-                Ok(path) => {
-                    tally.found += 1;
-                    got_cover = true;
-                    *sources_used.entry("Epic Games".to_string()).or_default() += 1;
-                    let _ = tx.send(Job::Cover {
-                        game_id: game.id.clone(),
-                        path: Some(path),
-                        error: None,
-                    });
-                }
-                Err(error) => {
-                    tally.errors += 1;
-                    sources.record_missing(&game.id, CoverOutcome::Error);
-                    let _ = sources.save();
-                    tracing::warn!(
-                        "catalog cover download failed game={:?} reason={}",
-                        game.name,
-                        error
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let next = {
+                        let mut queue = queue.lock().unwrap_or_else(|poison| poison.into_inner());
+                        queue.pop_front()
+                    };
+                    let Some((order, game)) = next else {
+                        break;
+                    };
+                    let game_id = game.id.clone();
+                    let game_name = game.name.clone();
+                    let outcome = process_cover_game(
+                        &game,
+                        configs,
+                        dirs,
+                        grid,
+                        prune,
+                        providers_ready,
+                        cancel,
+                        sources,
+                        &tx_worker,
                     );
-                    let _ = tx.send(Job::Cover {
-                        game_id: game.id.clone(),
-                        path: None,
-                        error: Some(error.to_string()),
-                    });
+                    let stop = matches!(outcome, CoverGameOutcome::Cancelled);
+                    if result_tx
+                        .send((order, game_id, game_name, outcome))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    if stop {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(result_tx);
+
+        let mut missing_entries: Vec<(usize, String, String)> = Vec::new();
+        // Checkpoint the (merged) source index every 25 games and once at the
+        // end instead of rewriting the whole file per game; the covers
+        // themselves are already on disk if the run is interrupted.
+        let mut unsaved = 0usize;
+        for (order, game_id, game_name, outcome) in result_rx {
+            match outcome {
+                CoverGameOutcome::Skipped => {
+                    tally.done += 1;
+                }
+                CoverGameOutcome::Cancelled => {
+                    cancelled = true;
+                    continue;
+                }
+                CoverGameOutcome::Found { provider } => {
+                    tally.found += 1;
+                    tally.done += 1;
+                    *sources_used.entry(provider).or_default() += 1;
+                }
+                CoverGameOutcome::Missing { not_found, error } => {
+                    if not_found {
+                        tally.not_found += 1;
+                    }
+                    if error {
+                        tally.errors += 1;
+                    }
+                    tally.done += 1;
+                    missing_entries.push((order, game_id, game_name));
                 }
             }
-        } else if !providers_ready && !prune {
-            // No enabled provider has credentials: this is a configuration
-            // error, not a "no cover exists" result. A full refresh still
-            // clears the cover, because nothing is left that could supply it.
-            tally.errors += 1;
-            sources.record_missing(&game.id, CoverOutcome::Error);
-            let _ = sources.save();
-        } else if result.has_errors() {
-            // Do not turn a failed request into a quiet "not found".
-            tally.errors += 1;
-            sources.record_missing(&game.id, CoverOutcome::Error);
-            let _ = sources.save();
-        } else {
-            tally.not_found += 1;
-            nothing_found = true;
-            sources.record_missing(&game.id, CoverOutcome::NotFound);
-            let _ = sources.save();
-        }
-
-        if !got_cover {
-            missing.push((game.id.clone(), game.name.clone()));
-            if prune && nothing_found {
-                // A full refresh must not leave a cover from a provider the
-                // user disabled, and must not keep art nobody can find.
-                covers::remove_all(&dirs, &game.id);
-                let _ = tx.send(Job::Cover {
-                    game_id: game.id.clone(),
-                    path: None,
-                    error: None,
-                });
+            unsaved += 1;
+            if unsaved >= 25 {
+                let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+                let _ = guard.save();
+                unsaved = 0;
             }
+            emit_cover_progress(&tx, &tally);
         }
-        tally.done += 1;
-        emit_cover_progress(&tx, &tally);
+        missing_entries
+    });
 
-        // Stay polite with public APIs without ever blocking the GTK main loop.
-        // The exposed providers allow several requests per second; 350 ms per
-        // game made long updates needlessly slow.
-        if tally.done < total && !cancel.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    let mut missing_entries = missing_entries;
+    missing_entries.sort_by_key(|(order, _, _)| *order);
+    let missing: Vec<(String, String)> = missing_entries
+        .into_iter()
+        .map(|(_, id, name)| (id, name))
+        .collect();
+
+    {
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        let _ = guard.save();
     }
-
     let _ = tx.send(Job::CoverSummary(CoverSummary {
         total,
         processed: tally.done,
@@ -4065,7 +4422,7 @@ fn run_cover_update(
         sources: sources_used,
         missing,
         duration: started.elapsed(),
-        cancelled,
+        cancelled: cancelled || cancel.load(Ordering::Relaxed),
     }));
 }
 
@@ -4101,6 +4458,7 @@ fn install_css() {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+    crate::desktop_theme::install();
 }
 
 /// Fills the category sidebar with the origins that are enabled in Settings.

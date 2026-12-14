@@ -258,7 +258,8 @@ pub(crate) fn fold(text: &str) -> String {
         .collect()
 }
 
-/// True when either indexed title contains the folded needle.
+/// Test-only convenience over the folded cache used by `update_results`.
+#[cfg(test)]
 pub(crate) fn matches(game: &Game, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
@@ -278,6 +279,7 @@ struct ResultCard {
     marquee: RefCell<Option<glib::SourceId>>,
     reduce_motion: Cell<bool>,
     game_id: RefCell<Option<String>>,
+    bound_key: RefCell<Option<(String, i32, i32)>>,
     generation: Cell<u64>,
     width: Cell<i32>,
     height: Cell<i32>,
@@ -364,6 +366,7 @@ impl ResultCard {
             marquee: RefCell::new(None),
             reduce_motion: Cell::new(false),
             game_id: RefCell::new(None),
+            bound_key: RefCell::new(None),
             generation: Cell::new(0),
             width: Cell::new(width),
             height: Cell::new(height),
@@ -487,6 +490,20 @@ impl ResultCard {
         self.title.set_label(&game.name);
         self.reduce_motion.set(bp.reduce_motion());
         self.button.set_tooltip_text(Some(&game.name));
+        // Same game and size as last bind with a picture already present:
+        // keep the texture instead of clearing to the placeholder and
+        // re-requesting the identical thumbnail on every keystroke.
+        let key = (game.id.clone(), width, height);
+        let same = self
+            .bound_key
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| current == &key)
+            && self.picture.paintable().is_some();
+        if same {
+            return;
+        }
+        *self.bound_key.borrow_mut() = Some(key);
         self.picture.set_paintable(None::<&gtk::gdk::Texture>);
         self.picture.set_file(None::<&gio::File>);
         self.placeholder.set_visible(true);
@@ -523,9 +540,9 @@ impl ResultCard {
         self.generation.set(self.generation.get() + 1);
         self.game_id.borrow_mut().take();
         self.title.set_label("");
-        self.picture.set_paintable(None::<&gtk::gdk::Texture>);
-        self.picture.set_file(None::<&gio::File>);
-        self.placeholder.set_visible(true);
+        // The picture and bound_key stay: pooled cards are detached from
+        // the grid while pooled, and rebinding the same game/size then
+        // reuses the texture instead of flashing the placeholder.
     }
 }
 
@@ -561,6 +578,9 @@ fn card_offset(index: usize, inset: f64, card_w: f64) -> f64 {
     inset + index as f64 * (card_w + RESULT_GAP as f64)
 }
 
+/// (library generation, folded entries) for the search title cache.
+type FoldCache = (u64, Vec<(String, String, String)>);
+
 pub(crate) struct SearchOverlay {
     pub(crate) root: gtk::Overlay,
     panel: gtk::Box,
@@ -581,6 +601,9 @@ pub(crate) struct SearchOverlay {
     cards: RefCell<Vec<Rc<ResultCard>>>,
     card_pool: RefCell<Vec<Rc<ResultCard>>>,
     filtered: RefCell<Vec<String>>,
+    /// Folded (name, search title) per visible game, rebuilt only when the
+    /// library generation changes instead of folding every title per keystroke.
+    fold_cache: RefCell<FoldCache>,
     match_count: Cell<usize>,
     card_w: Cell<i32>,
     card_h: Cell<i32>,
@@ -589,7 +612,6 @@ pub(crate) struct SearchOverlay {
     focus: Cell<Focus>,
     last_key: Cell<usize>,
     preferred_col: Cell<f64>,
-    last_result: Cell<Option<usize>>,
     /// Remembers a result by game id, not by index, so filter updates and
     /// resizes cannot make the keyboard-to-rail jump land on another game.
     last_card_id: RefCell<Option<String>>,
@@ -864,6 +886,7 @@ impl SearchOverlay {
             cards: RefCell::new(Vec::new()),
             card_pool: RefCell::new(Vec::new()),
             filtered: RefCell::new(Vec::new()),
+            fold_cache: RefCell::new((u64::MAX, Vec::new())),
             match_count: Cell::new(0),
             card_w: Cell::new(150),
             card_h: Cell::new(225),
@@ -872,7 +895,6 @@ impl SearchOverlay {
             focus: Cell::new(Focus::Key(0)),
             last_key: Cell::new(5),
             preferred_col: Cell::new(4.5),
-            last_result: Cell::new(None),
             last_card_id: RefCell::new(None),
             shift: Cell::new(false),
             symbols: Cell::new(false),
@@ -1372,7 +1394,15 @@ impl SearchOverlay {
         let Some(weak) = weak else {
             return;
         };
+        // Quantized like the main palette fade: ~12 CSS parses per fade
+        // instead of one per animation frame.
+        let step_cell = Rc::new(Cell::new(-1i32));
         let anim_target = adw::CallbackAnimationTarget::new(move |value| {
+            let step = (value * 12.0).round() as i32;
+            if step == step_cell.get() && value < 1.0 {
+                return;
+            }
+            step_cell.set(step);
             let Some(search) = weak.upgrade() else { return };
             let palette = from.lerp(target, value);
             search.palette.set(palette);
@@ -1450,7 +1480,6 @@ impl SearchOverlay {
         }
         let index = index.min(cards.len() - 1);
         self.focus.set(Focus::Result(index));
-        self.last_result.set(Some(index));
         *self.last_card_id.borrow_mut() = self.filtered.borrow().get(index).cloned();
         let card = cards[index].clone();
         card.button.grab_focus();
@@ -1497,7 +1526,6 @@ impl SearchOverlay {
             x >= adj.value() + inset && x + card_w <= adj.value() + adj.page_size() - inset;
         if visible {
             self.focus.set(Focus::Result(index));
-            self.last_result.set(Some(index));
             if let Some(card) = self.cards.borrow().get(index) {
                 card.button.grab_focus();
             }
@@ -1633,59 +1661,78 @@ impl SearchOverlay {
         let lang = bp.lang();
         let (ids, total) = {
             let state: std::cell::Ref<'_, AppState> = bp.ui.state.borrow();
-            let mut found: Vec<&Game> = state
-                .library
-                .games()
+            let generation = bp.ui.content_generation.get();
+            let mut cache = self.fold_cache.borrow_mut();
+            if cache.0 != generation {
+                cache.1 = state
+                    .library
+                    .games()
+                    .iter()
+                    .filter(|game| !game.hidden)
+                    .map(|game| (game.id.clone(), fold(&game.name), fold(game.search_title())))
+                    .collect();
+                cache.0 = generation;
+            }
+            let mut found: Vec<&(String, String, String)> = cache
+                .1
                 .iter()
-                .filter(|game| !game.hidden && matches(game, &needle))
+                .filter(|entry| {
+                    needle.is_empty() || entry.1.contains(&needle) || entry.2.contains(&needle)
+                })
                 .collect();
-            found.sort_by_key(|game| fold(&game.name));
+            found.sort_by(|a, b| a.1.cmp(&b.1));
             let total = found.len();
             (
                 found
                     .into_iter()
                     .take(MAX_RESULTS)
-                    .map(|game| game.id.clone())
+                    .map(|entry| entry.0.clone())
                     .collect::<Vec<_>>(),
                 total,
             )
         };
         self.match_count.set(total);
+        let unchanged = *self.filtered.borrow() == ids;
         *self.filtered.borrow_mut() = ids;
 
-        // Recycle result tiles so typing never rebuilds hundreds of widgets
-        // and a focused card can keep its identity across filter updates.
-        for card in self.cards.borrow_mut().drain(..) {
-            self.results.remove(&card.button);
-            card.unbind();
-            self.card_pool.borrow_mut().push(card);
+        if unchanged {
+            // Same results in the same order (e.g. the needle changed but
+            // the matched set did not): cards, covers and scroll stay put.
+            self.update_fades();
+        } else {
+            // Recycle result tiles so typing never rebuilds hundreds of widgets
+            // and a focused card can keep its identity across filter updates.
+            for card in self.cards.borrow_mut().drain(..) {
+                self.results.remove(&card.button);
+                card.unbind();
+                self.card_pool.borrow_mut().push(card);
+            }
+            let state = bp.ui.state.borrow();
+            let (card_w, card_h) = (self.card_w.get(), self.card_h.get());
+            for (position, id) in self.filtered.borrow().iter().enumerate() {
+                let Some(game) = state.library.game(id) else {
+                    continue;
+                };
+                let card = match self.card_pool.borrow_mut().pop() {
+                    Some(card) => card,
+                    None => {
+                        let card = Rc::new(ResultCard::new(card_w, card_h));
+                        card.connect();
+                        card
+                    }
+                };
+                card.bind(&bp, game, card_w, card_h);
+                self.results.attach(&card.button, position as i32, 0, 1, 1);
+                self.cards.borrow_mut().push(card);
+            }
+            drop(state);
+            let keep_scroll = matches!(self.focus.get(), Focus::Result(index) if index < self.cards.borrow().len());
+            if !keep_scroll {
+                self.results_scroll.hadjustment().set_value(0.0);
+            }
+            self.update_fades();
+            self.animate_rail();
         }
-        let state = bp.ui.state.borrow();
-        let (card_w, card_h) = (self.card_w.get(), self.card_h.get());
-        for (position, id) in self.filtered.borrow().iter().enumerate() {
-            let Some(game) = state.library.game(id) else {
-                continue;
-            };
-            let card = match self.card_pool.borrow_mut().pop() {
-                Some(card) => card,
-                None => {
-                    let card = Rc::new(ResultCard::new(card_w, card_h));
-                    card.connect();
-                    card
-                }
-            };
-            card.bind(&bp, game, card_w, card_h);
-            self.results.attach(&card.button, position as i32, 0, 1, 1);
-            self.cards.borrow_mut().push(card);
-        }
-        drop(state);
-        let keep_scroll =
-            matches!(self.focus.get(), Focus::Result(index) if index < self.cards.borrow().len());
-        if !keep_scroll {
-            self.results_scroll.hadjustment().set_value(0.0);
-        }
-        self.update_fades();
-        self.animate_rail();
 
         // A focused card can disappear when the filter changes. Move the
         // single focus indicator to another card, or back to the keyboard.

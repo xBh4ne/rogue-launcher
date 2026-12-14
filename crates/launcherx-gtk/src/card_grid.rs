@@ -55,6 +55,24 @@ pub(crate) fn metrics_for(width: i32, min_width: i32, gap: i32) -> GridMetrics {
     }
 }
 
+/// Like [`metrics_for`], optionally capping the number of columns. A cap makes
+/// the remaining cards stretch to the row width (used by the cover manager,
+/// whose slots have a fixed maximum column count).
+pub(crate) fn metrics_for_capped(
+    width: i32,
+    min_width: i32,
+    gap: i32,
+    max_cols: i32,
+) -> GridMetrics {
+    let mut metrics = metrics_for(width, min_width, gap);
+    if max_cols > 0 && metrics.cols > max_cols {
+        metrics.cols = max_cols;
+        metrics.card_w =
+            ((metrics.width - (max_cols - 1) * gap.max(0)) as f64 / max_cols as f64).round() as i32;
+    }
+    metrics
+}
+
 /// Exact pixel bounds of one column.
 ///
 /// `x_i = round(i * step)` with `step = (width + gap) / cols`, and the card is
@@ -76,6 +94,8 @@ mod imp {
     pub struct GridLayout {
         pub min_width: Cell<i32>,
         pub gap: Cell<i32>,
+        /// Zero means unlimited; a positive value caps the columns.
+        pub max_cols: Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -107,7 +127,7 @@ mod imp {
                 return (min_width, min_width, -1, -1);
             }
             let width = if for_size >= 0 { for_size } else { min_width };
-            let metrics = metrics_for(width, min_width, gap);
+            let metrics = metrics_for_capped(width, min_width, gap, self.max_cols.get());
             let visible = visible_children(widget);
             if visible == 0 {
                 return (0, 0, -1, -1);
@@ -121,7 +141,7 @@ mod imp {
         fn allocate(&self, widget: &gtk::Widget, width: i32, _height: i32, _baseline: i32) {
             let min_width = self.min_width.get().max(1);
             let gap = self.gap.get().max(0);
-            let metrics = metrics_for(width, min_width, gap);
+            let metrics = metrics_for_capped(width, min_width, gap, self.max_cols.get());
             if metrics.cols < 1 {
                 return;
             }
@@ -167,7 +187,7 @@ mod imp {
     impl ObjectImpl for CardGrid {
         fn constructed(&self) {
             self.parent_constructed();
-            let layout = super::GridLayoutObj::with_metrics(MIN_CARD_W, GRID_GAP);
+            let layout = super::GridLayoutObj::with_metrics(MIN_CARD_W, GRID_GAP, 0);
             self.obj().set_layout_manager(Some(layout));
         }
     }
@@ -180,18 +200,19 @@ glib::wrapper! {
 }
 
 impl GridLayoutObj {
-    fn with_metrics(min_width: i32, gap: i32) -> Self {
+    fn with_metrics(min_width: i32, gap: i32, max_cols: i32) -> Self {
         let layout: Self = glib::Object::new();
         let imp = layout.imp();
         imp.min_width.set(min_width);
         imp.gap.set(gap);
+        imp.max_cols.set(max_cols);
         layout
     }
 }
 
 impl Default for GridLayoutObj {
     fn default() -> Self {
-        Self::with_metrics(MIN_CARD_W, GRID_GAP)
+        Self::with_metrics(MIN_CARD_W, GRID_GAP, 0)
     }
 }
 
@@ -212,6 +233,19 @@ impl Default for CardGrid {
 impl CardGrid {
     pub(crate) fn new() -> Self {
         glib::Object::new()
+    }
+
+    /// Grid with custom metrics: minimum card width, gap and optional column
+    /// cap (zero means unlimited).
+    pub(crate) fn with_metrics(min_width: i32, gap: i32, max_cols: i32) -> Self {
+        let grid: Self = glib::Object::new();
+        if let Some(layout) = grid.layout_manager().and_downcast::<GridLayoutObj>() {
+            let imp = layout.imp();
+            imp.min_width.set(min_width.max(1));
+            imp.gap.set(gap.max(0));
+            imp.max_cols.set(max_cols.max(0));
+        }
+        grid
     }
 
     pub(crate) fn append(&self, child: &impl IsA<gtk::Widget>) {
@@ -242,28 +276,28 @@ impl CardGrid {
     /// instead of widget coordinates.
     #[allow(dead_code)]
     pub(crate) fn columns(&self) -> i32 {
-        let (min_width, gap) = self
+        let (min_width, gap, max_cols) = self
             .layout_manager()
             .and_downcast::<GridLayoutObj>()
             .map(|layout| {
                 let imp = layout.imp();
-                (imp.min_width.get(), imp.gap.get())
+                (imp.min_width.get(), imp.gap.get(), imp.max_cols.get())
             })
-            .unwrap_or((MIN_CARD_W, GRID_GAP));
-        metrics_for(self.width(), min_width, gap).cols
+            .unwrap_or((MIN_CARD_W, GRID_GAP, 0));
+        metrics_for_capped(self.width(), min_width, gap, max_cols).cols
     }
 
     #[allow(dead_code)]
     pub(crate) fn card_width(&self) -> i32 {
-        let (min_width, gap) = self
+        let (min_width, gap, max_cols) = self
             .layout_manager()
             .and_downcast::<GridLayoutObj>()
             .map(|layout| {
                 let imp = layout.imp();
-                (imp.min_width.get(), imp.gap.get())
+                (imp.min_width.get(), imp.gap.get(), imp.max_cols.get())
             })
-            .unwrap_or((MIN_CARD_W, GRID_GAP));
-        metrics_for(self.width(), min_width, gap).card_w
+            .unwrap_or((MIN_CARD_W, GRID_GAP, 0));
+        metrics_for_capped(self.width(), min_width, gap, max_cols).card_w
     }
 }
 
@@ -305,6 +339,16 @@ mod tests {
             .map(|index| column_bounds(width, cols, GAP, index).1)
             .sum::<i32>()
             + (cols - 1) * GAP
+    }
+
+    #[test]
+    fn column_cap_stretches_cards_to_fill_the_row() {
+        let metrics = metrics_for_capped(900, 118, 10, 7);
+        assert_eq!(metrics.cols, 7);
+        assert_eq!(metrics.card_w, 120);
+        // A cap above the natural column count changes nothing.
+        let uncapped = metrics_for_capped(749, 118, 10, 7);
+        assert_eq!(uncapped.cols, metrics_for(749, 118, 10).cols);
     }
 
     #[test]

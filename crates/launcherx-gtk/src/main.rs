@@ -9,6 +9,7 @@ mod bigpicture;
 mod card_grid;
 mod cover_index;
 mod cursors;
+mod desktop_theme;
 mod dialogs;
 mod dynamic_theme;
 mod fonts;

@@ -33,8 +33,10 @@ install -Dm755 third_party/winetricks/winetricks \
   "$appdir/usr/share/rogue-launcher/winetricks"
 install -Dm644 third_party/winetricks/COPYING \
   "$appdir/usr/share/rogue-launcher/winetricks-COPYING"
-install -Dm644 assets/fonts/Nunito-Variable.ttf \
-  "$appdir/usr/share/rogue-launcher/fonts/Nunito-Variable.ttf"
+for font in assets/fonts/GoogleSans-*.ttf; do
+  install -Dm644 "$font" \
+    "$appdir/usr/share/rogue-launcher/fonts/$(basename "$font")"
+done
 install -Dm644 assets/fonts/OFL.txt \
   "$appdir/usr/share/rogue-launcher/fonts/OFL.txt"
 install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
@@ -91,7 +93,9 @@ mkdir -p "$verify"
   cd "$verify"
   "$output" --appimage-extract >/dev/null 2>&1
 )
-cmp "$verify/squashfs-root/usr/share/rogue-launcher/fonts/Nunito-Variable.ttf" \
-  "$root/assets/fonts/Nunito-Variable.ttf"
+for font in "$root"/assets/fonts/GoogleSans-*.ttf; do
+  cmp "$verify/squashfs-root/usr/share/rogue-launcher/fonts/$(basename "$font")" \
+    "$font"
+done
 echo "Verified the bundled font after squashfs extraction."
 echo "Built $output"

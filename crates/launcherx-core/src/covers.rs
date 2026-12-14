@@ -13,7 +13,7 @@ use thiserror::Error;
 use crate::fsutil::write_atomic;
 use crate::model::Game;
 use crate::paths::AppDirs;
-use crate::sgdb::{GridType, SgdbClient, SgdbError};
+use crate::sgdb::{GridType, SgdbError};
 use crate::util::slugify;
 
 #[derive(Debug, Error)]
@@ -91,8 +91,8 @@ pub fn save_cover(
     covers_dir: &Path,
     game_id: &str,
     kind: GridType,
-    url: &str,
-    mime: &str,
+    _url: &str,
+    _mime: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, CoverError> {
     if bytes.is_empty() {
@@ -103,9 +103,13 @@ pub fn save_cover(
     }
     // Trust the payload over the URL: CDNs often serve WebP/PNG from `.jpg`
     // links. A non-image body is rejected instead of being saved as art.
-    let extension = sniff_image_extension(bytes)
-        .map(str::to_string)
-        .unwrap_or_else(|| extension_from(url, mime));
+    let Some(extension) = sniff_image_extension(bytes) else {
+        return Err(CoverError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "cover payload is not a supported image",
+        )));
+    };
+    let extension = extension.to_string();
     let path = covers_dir.join(cover_file(game_id, kind, &extension));
     write_atomic(&path, bytes, false)?;
 
@@ -123,43 +127,6 @@ pub fn save_cover(
     Ok(path)
 }
 
-/// Searches the game by name and downloads the first matching grid.
-pub fn fetch_for_game(
-    client: &SgdbClient,
-    game: &Game,
-    kind: GridType,
-    dirs: &AppDirs,
-) -> Result<PathBuf, CoverError> {
-    let matches = client.search(&game.name)?;
-    let best = matches
-        .iter()
-        .find(|candidate| crate::util::slugify(&candidate.name) == crate::util::slugify(&game.name))
-        .or_else(|| matches.first())
-        .ok_or_else(|| CoverError::NotFound {
-            game: game.name.clone(),
-        })?;
-    let grids = client.grids(best.id, kind)?;
-    // When animated covers are requested but the game has none, fall back to a
-    // static cover so the game still gets art.
-    let (grids, kind) = if grids.is_empty() && kind == GridType::Animated {
-        (client.grids(best.id, GridType::Static)?, GridType::Static)
-    } else {
-        (grids, kind)
-    };
-    let grid = grids.first().ok_or_else(|| CoverError::NotFound {
-        game: game.name.clone(),
-    })?;
-    let bytes = client.download(&grid.url)?;
-    save_cover(
-        &dirs.covers_dir(),
-        &game.id,
-        kind,
-        &grid.url,
-        &grid.mime,
-        &bytes,
-    )
-}
-
 /// Downloads an Epic catalog cover (no SteamGridDB key needed).
 pub fn download_url(url: &str, game: &Game, dirs: &AppDirs) -> Result<PathBuf, CoverError> {
     let mut response = crate::net::api_agent()
@@ -174,6 +141,8 @@ pub fn download_url(url: &str, game: &Game, dirs: &AppDirs) -> Result<PathBuf, C
     }
     let bytes = response
         .body_mut()
+        .with_config()
+        .limit(32 * 1024 * 1024)
         .read_to_vec()
         .map_err(|error| SgdbError::Request(error.to_string()))?;
     let mime = response
@@ -319,61 +288,33 @@ pub fn remove_custom_cover(dirs: &AppDirs, game_id: &str, path: &Path) -> bool {
     true
 }
 
+const COVER_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "avif"];
+
+/// Deletes the stored covers of the given kinds for one game. File names are
+/// deterministic (`{slug}-{kind}.{ext}`), so probing the known extensions
+/// replaces a full directory scan per game.
+fn remove_cover_kinds(dirs: &AppDirs, game_id: &str, kinds: &[GridType]) {
+    for kind in kinds {
+        for extension in COVER_EXTENSIONS {
+            let path = dirs
+                .covers_dir()
+                .join(cover_file(game_id, *kind, extension));
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Deletes every stored cover of a game, static and animated.
 ///
 /// Used by a full refresh when no enabled provider finds a cover any more, for
 /// example after the source that provided it was disabled.
 pub fn remove_all(dirs: &AppDirs, game_id: &str) {
-    let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
-        return;
-    };
-    let slug = slugify(game_id);
-    let prefixes = [format!("{slug}-static."), format!("{slug}-animated.")];
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+    remove_cover_kinds(dirs, game_id, &[GridType::Static, GridType::Animated]);
 }
 
 /// Deletes only one stored cover kind, leaving the other untouched.
 pub fn remove_kind(dirs: &AppDirs, game_id: &str, kind: GridType) {
-    let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
-        return;
-    };
-    let slug = slugify(game_id);
-    let prefix = format!(
-        "{slug}-{}.",
-        match kind {
-            GridType::Static => "static",
-            GridType::Animated => "animated",
-        }
-    );
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(&prefix) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// Removes stale covers for a game, keeping the currently selected one.
-pub fn cleanup(dirs: &AppDirs, game: &Game) {
-    let Ok(entries) = fs::read_dir(dirs.covers_dir()) else {
-        return;
-    };
-    let slug = slugify(&game.id);
-    let static_prefix = format!("{slug}-static.");
-    let animated_prefix = format!("{slug}-animated.");
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if (name.starts_with(&static_prefix) || name.starts_with(&animated_prefix))
-            && game.cover.as_ref().is_none_or(|keep| keep != &entry.path())
-        {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+    remove_cover_kinds(dirs, game_id, &[kind]);
 }
 
 #[cfg(test)]
@@ -465,14 +406,29 @@ mod tests {
             GridType::Static,
             "https://x/a.JPG",
             "image/jpeg",
-            b"bytes",
+            b"\xff\xd8\xff\xe0payload",
         )
         .unwrap();
         assert_eq!(
             path.file_name().unwrap().to_str().unwrap(),
             "game-1-static.jpg"
         );
-        assert_eq!(fs::read(&path).unwrap(), b"bytes");
+        assert_eq!(fs::read(&path).unwrap(), b"\xff\xd8\xff\xe0payload");
+    }
+
+    #[test]
+    fn non_image_payloads_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = save_cover(
+            dir.path(),
+            "game:1",
+            GridType::Static,
+            "https://x/a.jpg",
+            "image/jpeg",
+            b"<html>error page</html>",
+        );
+        assert!(result.is_err());
+        assert!(!dir.path().join("game-1-static.jpg").exists());
     }
 
     #[test]
@@ -514,11 +470,11 @@ mod tests {
             GridType::Static,
             "https://x/a.jpg",
             "image/jpeg",
-            b"new",
+            b"\xff\xd8\xff\xe0payload",
         )
         .unwrap();
         assert!(!old.exists());
         assert!(similar.exists());
-        assert_eq!(fs::read(path).unwrap(), b"new");
+        assert_eq!(fs::read(path).unwrap(), b"\xff\xd8\xff\xe0payload");
     }
 }

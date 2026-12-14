@@ -14,11 +14,12 @@
 //! clock in a decode loop stores duplicate frames and makes animations look
 //! frozen.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use gtk::gdk::{MemoryFormat, MemoryTexture};
@@ -78,7 +79,44 @@ pub fn is_animated_path(path: &Path) -> bool {
     image_animation(path).is_some()
 }
 
+/// APNG detection opens and walks the file; tiles ask about the same cover
+/// repeatedly (enqueue, refresh, manager previews), so memoize by
+/// path+size+mtime. Bounded: the whole cache is dropped past 512 entries.
 fn png_has_animation(path: &Path) -> bool {
+    type ApngCache = HashMap<(PathBuf, u64, i64), bool>;
+    static CACHE: Mutex<Option<ApngCache>> = Mutex::new(None);
+    let stamp = std::fs::metadata(path).ok().map(|meta| {
+        (
+            meta.len(),
+            meta.modified()
+                .ok()
+                .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos() as i64)
+                .unwrap_or(0),
+        )
+    });
+    let key = stamp.map(|(len, mtime)| (path.to_path_buf(), len, mtime));
+    if let Some(key) = &key
+        && let Ok(cache) = CACHE.lock()
+        && let Some(cache) = cache.as_ref()
+        && let Some(&hit) = cache.get(key)
+    {
+        return hit;
+    }
+    let result = png_has_animation_uncached(path);
+    if let Some(key) = key
+        && let Ok(mut cache) = CACHE.lock()
+    {
+        let cache = cache.get_or_insert_with(HashMap::new);
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache.insert(key, result);
+    }
+    result
+}
+
+fn png_has_animation_uncached(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let Ok(file) = std::fs::File::open(path) else {

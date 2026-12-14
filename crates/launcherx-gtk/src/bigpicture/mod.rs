@@ -168,7 +168,7 @@ struct TopBar {
 impl TopBar {
     /// Focus order: section pills, then the three actions. The clock is
     /// informational and deliberately excluded.
-    fn widgets(&self) -> Vec<gtk::Widget> {
+    fn widgets(&self) -> [gtk::Widget; 5] {
         [
             self.home.clone().upcast::<gtk::Widget>(),
             self.library.clone().upcast::<gtk::Widget>(),
@@ -176,8 +176,6 @@ impl TopBar {
             self.settings.clone().upcast::<gtk::Widget>(),
             self.exit.clone().upcast::<gtk::Widget>(),
         ]
-        .into_iter()
-        .collect()
     }
 }
 
@@ -203,6 +201,12 @@ pub(crate) struct BigPicture {
     colors_generation: Cell<u64>,
     colors_game: RefCell<Option<String>>,
     palette_pool: backdrop::PalettePool,
+    /// Separate coalescing worker for search palettes: sharing the Home
+    /// pool meant a search request queued behind a Home request was
+    /// dropped as stale, stranding `search_palette_request` forever.
+    search_palette_pool: backdrop::PalettePool,
+    palette_request_debounce: RefCell<Option<glib::SourceId>>,
+    palette_pending: RefCell<Option<String>>,
     /// In-flight palette request coming from the global search. It only fills
     /// the cache and the overlay palette: it must not repaint the Home page
     /// behind the opaque search surface.
@@ -299,7 +303,6 @@ pub(crate) struct BigPicture {
     controllers: RefCell<Vec<String>>,
     held: RefCell<Vec<Direction>>,
     key_held: RefCell<Vec<Direction>>,
-    repeat: RefCell<HashMap<Direction, Instant>>,
     /// One-shot timer that drives held-direction repeats. It only exists while
     /// a direction is actually held, so idle input costs no wakeups.
     repeat_source: RefCell<Option<glib::SourceId>>,
@@ -540,6 +543,7 @@ impl BigPicture {
         let settings_veil_fade = OpacityFade::new(&settings_veil);
         let detail_scrim_fade = OpacityFade::new(&detail_scrim);
         let palette_pool = backdrop::PalettePool::start(ui.tx.clone());
+        let search_palette_pool = backdrop::PalettePool::start(ui.tx.clone());
         let hero_fallback_provider = gtk::CssProvider::new();
         let palette_provider = gtk::CssProvider::new();
         let palette = Palette::default();
@@ -568,6 +572,9 @@ impl BigPicture {
             colors_generation: Cell::new(0),
             colors_game: RefCell::new(None),
             palette_pool,
+            search_palette_pool,
+            palette_request_debounce: RefCell::new(None),
+            palette_pending: RefCell::new(None),
             search_palette_request: RefCell::new(None),
             search_palette_generation: Cell::new(0),
             palette_provider,
@@ -636,7 +643,6 @@ impl BigPicture {
             controllers: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
             key_held: RefCell::new(Vec::new()),
-            repeat: RefCell::new(HashMap::new()),
             repeat_source: RefCell::new(None),
             tick: RefCell::new(None),
             input_timer: RefCell::new(None),
@@ -974,6 +980,7 @@ impl BigPicture {
             if bp.session_token.get() != token
                 || bp.session_game.borrow().is_none()
                 || bp.session_hidden.get()
+                || !bp.active.get()
             {
                 return glib::ControlFlow::Break;
             }
@@ -1032,7 +1039,6 @@ impl BigPicture {
         self.stop_ticks();
         self.held.borrow_mut().clear();
         self.key_held.borrow_mut().clear();
-        self.repeat.borrow_mut().clear();
         self.gamepads.drain();
         self.ui.pause_animations();
         // Leave fullscreen so the game window can take focus and cover the
@@ -1162,7 +1168,11 @@ impl BigPicture {
         // queued presses so re-entering does not activate random controls.
         self.gamepads.drain();
         self.ui.defer_desktop.set(true);
-        self.seen_generation.set(ui.content_generation.get());
+        // Only rebuild Home/Library when the library actually changed
+        // while Big Picture was away; on a plain re-entry they are intact.
+        let generation = ui.content_generation.get();
+        let library_changed = generation != self.seen_generation.get();
+        self.seen_generation.set(generation);
         self.lang.set(ui.lang());
         ui.pause_animations();
         ui.app_stack.set_visible_child_name("bp");
@@ -1172,8 +1182,10 @@ impl BigPicture {
         ui.window.fullscreen();
         self.update_size(ui.window.width());
         self.apply_visual_settings();
-        self.home.mark_dirty();
-        self.browser.mark_dirty();
+        if library_changed {
+            self.home.mark_dirty();
+            self.browser.mark_dirty();
+        }
         self.show_screen(Screen::Home);
         self.update_clock();
         self.start_ticks();
@@ -1210,11 +1222,13 @@ impl BigPicture {
         self.stop_ticks();
         self.held.borrow_mut().clear();
         self.key_held.borrow_mut().clear();
-        self.repeat.borrow_mut().clear();
         // Drop the large artwork textures while the desktop is on screen: the
         // interface is re-entered through the normal selection path anyway.
         self.bg_cover.hide(0);
         self.clear_colors();
+        // clear_colors queues a palette transition; stop whatever it (or a
+        // still-running fade) started so nothing animates on the hidden page.
+        stop_animation(&self.palette_animation);
         self.bg_hero.hide(0);
         self.home_blur.hide(0);
         self.home_blur_panel.set_opacity(0.0);
@@ -1252,10 +1266,14 @@ impl BigPicture {
         self.ui.defer_desktop.set(false);
         // Paint whatever the desktop status model accumulated while hidden.
         self.ui.refresh_status();
-        let ui = self.ui.clone();
-        glib::timeout_add_local_once(Duration::from_millis(16), move || {
-            ui.rebuild();
-        });
+        // Rebuild the desktop only if a rebuild was deferred while hidden;
+        // otherwise its tiles/view are exactly as they were left.
+        if self.ui.defer_rebuild_needed.get() {
+            let ui = self.ui.clone();
+            glib::timeout_add_local_once(Duration::from_millis(16), move || {
+                ui.rebuild();
+            });
+        }
         self.ui.resume_animations();
     }
 
@@ -1302,7 +1320,7 @@ impl BigPicture {
         // a monitor/resolution change that emits no window notification, and
         // refreshes game statuses changed outside the job channel.
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local(Duration::from_secs(15), move || {
+        let id = glib::timeout_add_local(Duration::from_secs(60), move || {
             let Some(bp) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -1455,7 +1473,6 @@ impl BigPicture {
             PadEvent::Disconnected { name } => {
                 self.controllers.borrow_mut().retain(|item| item != &name);
                 self.held.borrow_mut().clear();
-                self.repeat.borrow_mut().clear();
                 self.navigation_released();
                 self.settings
                     .set_controller_status(&self.controller_status());
@@ -1467,14 +1484,10 @@ impl BigPicture {
                         held.push(direction);
                     }
                     drop(held);
-                    self.repeat
-                        .borrow_mut()
-                        .insert(direction, Instant::now() + Duration::from_millis(380));
                     self.schedule_repeat(Duration::from_millis(380));
                     self.navigate(direction);
                 } else {
                     self.held.borrow_mut().retain(|item| *item != direction);
-                    self.repeat.borrow_mut().remove(&direction);
                     if self.held.borrow().is_empty()
                         && let Some(id) = self.repeat_source.borrow_mut().take()
                     {
@@ -2252,9 +2265,30 @@ impl BigPicture {
             return;
         };
         *self.colors_game.borrow_mut() = Some(game_id.to_string());
-        let generation = self.colors_generation.get() + 1;
-        self.colors_generation.set(generation);
-        self.palette_pool.request(game_id, generation, &path);
+        // Debounce uncached decodes: fast D-pad steps in Library/Search
+        // enqueue one decode per step otherwise. Cached palettes above
+        // still apply immediately.
+        *self.palette_pending.borrow_mut() = Some(game_id.to_string());
+        if let Some(id) = self.palette_request_debounce.borrow_mut().take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let pending_id = game_id.to_string();
+        let source = glib::timeout_add_local_once(Duration::from_millis(120), move || {
+            let Some(bp) = weak.upgrade() else {
+                return;
+            };
+            bp.palette_request_debounce.borrow_mut().take();
+            if bp.palette_pending.borrow().as_deref() != Some(&pending_id)
+                || bp.colors_game.borrow().as_deref() != Some(&pending_id)
+            {
+                return;
+            }
+            let generation = bp.colors_generation.get() + 1;
+            bp.colors_generation.set(generation);
+            bp.palette_pool.request(&pending_id, generation, &path);
+        });
+        *self.palette_request_debounce.borrow_mut() = Some(source);
     }
 
     /// Palette for a card focused in the global search.
@@ -2284,14 +2318,13 @@ impl BigPicture {
         let generation = self.search_palette_generation.get() + 1;
         self.search_palette_generation.set(generation);
         *self.search_palette_request.borrow_mut() = Some((game_id.to_string(), generation));
-        self.palette_pool.request(game_id, generation, &path);
+        self.search_palette_pool.request(game_id, generation, &path);
     }
 
     pub(crate) fn apply_cover_colors(
         self: &Rc<Self>,
         game_id: &str,
         generation: u64,
-        _colors: Option<(u32, u32)>,
         palette: Option<Palette>,
     ) {
         // A search-only request: cache the palette and hand it to the overlay,
@@ -2343,6 +2376,13 @@ impl BigPicture {
         if target == self.palette.get() {
             return;
         }
+        if !self.active.get() {
+            // Debounced requests can land after deactivation: apply the
+            // final palette directly instead of animating a hidden page.
+            self.palette.set(target);
+            self.palette_provider.load_from_string(&target.to_css());
+            return;
+        }
         stop_animation(&self.palette_animation);
         let reduce = self.ui.state.borrow().settings.big_picture_reduce_motion;
         if reduce {
@@ -2354,7 +2394,15 @@ impl BigPicture {
         let from = self.palette.get();
         let provider = self.palette_provider.clone();
         let weak = Rc::downgrade(self);
+        // Quantize to ~12 steps: re-parsing the CSS provider on every one of
+        // the ~16 animation frames is wasted style work for a 260 ms fade.
+        let step_cell = Rc::new(Cell::new(-1i32));
         let target_animation = adw::CallbackAnimationTarget::new(move |value| {
+            let step = (value * 12.0).round() as i32;
+            if step == step_cell.get() && value < 1.0 {
+                return;
+            }
+            step_cell.set(step);
             let Some(bp) = weak.upgrade() else {
                 return;
             };
@@ -2371,6 +2419,10 @@ impl BigPicture {
     fn clear_colors(self: &Rc<Self>) {
         self.colors_generation.set(self.colors_generation.get() + 1);
         *self.colors_game.borrow_mut() = None;
+        self.palette_pending.borrow_mut().take();
+        if let Some(id) = self.palette_request_debounce.borrow_mut().take() {
+            id.remove();
+        }
         self.queue_palette(Palette::default());
     }
 
@@ -2414,12 +2466,14 @@ impl BigPicture {
     }
 
     pub(crate) fn asset_paths(&self, game_id: &str) -> ArtworkPaths {
+        // Paths are existence-filtered when stored (startup load and
+        // `apply_artwork`), so no re-stat per lookup: this runs per game on
+        // the Home rebuild path.
         self.artwork
             .borrow()
             .get(game_id)
             .cloned()
             .unwrap_or_default()
-            .existing()
     }
 
     /// Fetches the hero/logo/icon for a game if they are not cached yet.
@@ -2739,6 +2793,10 @@ impl BigPicture {
     /// already on screen. Called when the Home selection starts moving again.
     pub(crate) fn cancel_pending_backdrop(&self) {
         self.bg_generation.set(self.bg_generation.get() + 1);
+        // The in-flight result will be dropped by its generation check, so
+        // the per-game guard must be released too: returning to this game
+        // (A→B→A within the settle window) has to be able to re-request.
+        *self.bg_game.borrow_mut() = None;
     }
 
     pub(crate) fn apply_backdrop(
@@ -2758,7 +2816,13 @@ impl BigPicture {
                 self.bg_cover
                     .show(&path, if reduce { 0 } else { BACKGROUND_FADE_MS });
             }
-            None => self.clear_backdrop(),
+            None => {
+                // Release the guard so staying on this game can retry once
+                // a cover/backdrop becomes available (`refresh_backdrop_for`
+                // also clears it, but a plain re-selection must not wedge).
+                *self.bg_game.borrow_mut() = None;
+                self.clear_backdrop();
+            }
         }
     }
 

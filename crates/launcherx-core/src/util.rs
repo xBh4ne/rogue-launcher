@@ -20,12 +20,39 @@ pub fn fnv1a_hex(value: &str) -> String {
 
 /// Byte-wise variant used to name cached uploads by their content.
 pub fn fnv1a_bytes(value: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    format!("{:016x}", fnv1a_update(FNV_OFFSET, value))
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Folds more bytes into a running FNV-1a hash (start from [`FNV_OFFSET`]
+/// via `fnv1a_update` on an empty slice's seed). Exposed through
+/// [`fnv1a_seed`] so callers can hash incrementally without joining strings.
+pub fn fnv1a_update(mut hash: u64, value: &[u8]) -> u64 {
     for byte in value {
         hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        hash = hash.wrapping_mul(FNV_PRIME);
     }
-    format!("{hash:016x}")
+    hash
+}
+
+/// Starting hash for [`fnv1a_update`] chains.
+pub fn fnv1a_seed() -> u64 {
+    FNV_OFFSET
+}
+
+/// `(modified nanoseconds, length)` fingerprint of a file, used by the JSON
+/// caches to notice writes from other instances without re-reading them.
+pub(crate) fn file_stamp(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    Some((modified, meta.len()))
 }
 
 /// Makes a value safe for file names, WINEPREFIX paths and umu GAMEIDs.
