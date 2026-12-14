@@ -128,9 +128,13 @@ accounts, no logins, no game installation/update management.
 ## Behaviours to preserve when touching code
 
 - Local games: one game per **folder**; rescans add new games and prune vanished
-  local folders. A missing game below a configured root is pruned; outside the
-  configured roots it is pruned only when its parent exists, so an unmounted
-  drive (missing parent) keeps its games. Executable detection ignores installers,
+  local folders. Removing a configured root hides its games instead of
+  forgetting them (`Library::sync_local_visibility`): entries, edits and
+  caches survive on disk, generated `.desktop` entries follow visibility, and
+  re-adding the root shows the same games again. A missing game below a
+  configured root is pruned; outside the configured roots it is pruned only
+  when its parent exists, so an unmounted drive (missing parent) keeps its
+  games. Executable detection ignores installers,
   crash/updaters and redistributables. A clear winner is selected automatically;
   when several plausible executables remain the game is imported without a
   guessed executable and the UI asks the user to pick one. The choice is stored

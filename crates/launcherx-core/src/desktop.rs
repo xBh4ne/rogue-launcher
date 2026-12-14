@@ -332,7 +332,9 @@ pub fn sync_into(
 
     let mut expected: HashSet<String> = HashSet::new();
     for game in games.iter().filter(|game| {
-        game.source == Source::Local && game.executable.as_ref().is_some_and(|p| p.is_file())
+        game.source == Source::Local
+            && !game.hidden
+            && game.executable.as_ref().is_some_and(|p| p.is_file())
     }) {
         let filename = entry_filename(&game.id);
         expected.insert(filename.clone());
@@ -401,6 +403,18 @@ mod tests {
         let again = sync_into(&apps, &icons, std::slice::from_ref(&game), &launcher);
         assert_eq!(again.created, 0);
         assert_eq!(again.updated, 0);
+
+        // Hidden games (their library folder was removed) lose their entry.
+        let mut hidden_game = game.clone();
+        hidden_game.hidden = true;
+        let hidden_sync = sync_into(&apps, &icons, std::slice::from_ref(&hidden_game), &launcher);
+        assert_eq!(hidden_sync.removed, 1);
+        assert!(!file.is_file());
+
+        // Visible again (folder re-added): the entry is recreated.
+        let restored = sync_into(&apps, &icons, std::slice::from_ref(&game), &launcher);
+        assert_eq!(restored.created, 1);
+        assert!(file.is_file());
 
         let removed = sync_into(&apps, &icons, &[], &launcher);
         assert_eq!(removed.removed, 1);

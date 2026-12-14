@@ -318,6 +318,49 @@ impl Library {
         });
         before - self.file.games.len()
     }
+
+    /// Shows local games exactly while their folder sits under a configured
+    /// root. Removing a root from Preferences hides its games without
+    /// deleting the entry or any file on disk, so re-adding the root brings
+    /// back the same entries with their edits, covers and artwork cache.
+    /// Games whose folder is currently missing keep their visibility:
+    /// `prune_missing_local` owns that case (deleted folders are pruned,
+    /// unmounted drives are kept). Returns `(newly hidden, newly shown)`.
+    pub fn sync_local_visibility(&mut self, roots: &[PathBuf]) -> (usize, usize) {
+        let mut prefixes: Vec<PathBuf> = Vec::with_capacity(roots.len() * 2);
+        for root in roots {
+            prefixes.push(root.clone());
+            let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+            if !prefixes.contains(&canonical) {
+                prefixes.push(canonical);
+            }
+        }
+        let mut newly_hidden = 0;
+        let mut newly_shown = 0;
+        for game in &mut self.file.games {
+            if game.source != Source::Local {
+                continue;
+            }
+            let Some(root) = game.meta_path(meta::ROOT) else {
+                continue;
+            };
+            if !root.is_dir() {
+                continue;
+            }
+            let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+            let under_root = prefixes
+                .iter()
+                .any(|prefix| root.starts_with(prefix) || canonical.starts_with(prefix));
+            if under_root && game.hidden {
+                game.hidden = false;
+                newly_shown += 1;
+            } else if !under_root && !game.hidden {
+                game.hidden = true;
+                newly_hidden += 1;
+            }
+        }
+        (newly_hidden, newly_shown)
+    }
 }
 
 fn merge_imported(existing: &mut Game, mut new_game: Game) {
@@ -593,6 +636,80 @@ mod tests {
         // is gone.
         assert_eq!(library.prune_missing_local(&[]), 1);
         assert!(library.games().is_empty());
+    }
+
+    #[test]
+    fn local_games_outside_configured_roots_are_hidden_not_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("games-a");
+        let root_b = dir.path().join("games-b");
+        let game_a = root_a.join("Game A");
+        let game_b = root_b.join("Game B");
+        fs::create_dir_all(&game_a).unwrap();
+        fs::create_dir_all(&game_b).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let make = |id: &str, folder: &Path| {
+            let mut game = Game::new(id, id, Source::Local, LaunchMode::Umu);
+            game.meta.insert(
+                meta::ROOT.into(),
+                Value::String(folder.display().to_string()),
+            );
+            game
+        };
+        library.upsert_imported(vec![make("local:a", &game_a), make("local:b", &game_b)]);
+        // An edit that must survive the folder being removed and re-added.
+        library.game_mut("local:b").unwrap().name = "My B".into();
+
+        // Removing root B hides only its game; the entry and files stay.
+        assert_eq!(
+            library.sync_local_visibility(std::slice::from_ref(&root_a)),
+            (1, 0)
+        );
+        assert_eq!(library.games().len(), 2);
+        assert!(!library.game("local:a").unwrap().hidden);
+        assert!(library.game("local:b").unwrap().hidden);
+        assert!(game_b.is_dir());
+        // Idempotent while the root stays removed.
+        assert_eq!(
+            library.sync_local_visibility(std::slice::from_ref(&root_a)),
+            (0, 0)
+        );
+
+        // Re-adding the root shows the same entry again, edit intact.
+        assert_eq!(
+            library.sync_local_visibility(&[root_a.clone(), root_b.clone()]),
+            (0, 1)
+        );
+        let restored = library.game("local:b").unwrap();
+        assert!(!restored.hidden);
+        assert_eq!(restored.name, "My B");
+
+        // A folder that really disappears is still pruned, not just hidden.
+        fs::remove_dir_all(&game_b).unwrap();
+        assert_eq!(library.prune_missing_local(&[root_a, root_b]), 1);
+        assert_eq!(library.games().len(), 1);
+        assert!(library.game("local:a").is_some());
+    }
+
+    #[test]
+    fn missing_local_folders_keep_their_visibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        let game_dir = root.join("Some Game");
+        fs::create_dir_all(&game_dir).unwrap();
+        let mut library = Library::open(dir.path().join("library.json")).library;
+        let mut game = Game::new("local:1", "Some Game", Source::Local, LaunchMode::Umu);
+        game.meta.insert(
+            meta::ROOT.into(),
+            Value::String(game_dir.display().to_string()),
+        );
+        library.upsert_imported(vec![game]);
+        // The whole tree vanished (unmounted drive): syncing visibility with
+        // no roots must not hide the entry; prune owns the missing case.
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(library.sync_local_visibility(&[]), (0, 0));
+        assert_eq!(library.games().len(), 1);
+        assert!(!library.games()[0].hidden);
     }
 
     #[test]

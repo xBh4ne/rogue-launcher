@@ -1974,6 +1974,9 @@ fn rebuild_folder_rows(group: &adw::PreferencesGroup, paths: &[PathBuf], ui: Rc<
             state.settings.remove_local_dir(&path);
             let roots = state.settings.local_library_dirs.clone();
             let _ = state.library.prune_missing_local(&roots);
+            // Games still on disk under the removed folder only leave the
+            // launcher; their entries stay so re-adding restores them.
+            let _ = state.library.sync_local_visibility(&roots);
             let _ = state.library.save();
             let paths = state.settings.local_library_dirs.clone();
             drop(state);

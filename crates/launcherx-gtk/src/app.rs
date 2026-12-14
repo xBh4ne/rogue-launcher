@@ -367,7 +367,16 @@ pub fn activate(
 
     let loaded_settings = settings::load_settings(&dirs.settings_file());
     let mut loaded_library = Library::open(dirs.library_file());
-    if loaded_library.library.normalize_launch_modes() > 0 {
+    let mut library_dirty = loaded_library.library.normalize_launch_modes() > 0;
+    // A folder removed from the settings while the launcher was closed must
+    // hide its games on the next start, without waiting for a manual rescan.
+    if loaded_settings.settings.scan_local {
+        let (hidden, shown) = loaded_library
+            .library
+            .sync_local_visibility(&loaded_settings.settings.local_library_dirs);
+        library_dirty |= hidden > 0 || shown > 0;
+    }
+    if library_dirty {
         let _ = loaded_library.library.save();
     }
     let lang = i18n::resolve(loaded_settings.settings.language.as_deref());
@@ -815,7 +824,9 @@ pub fn activate(
             .library
             .games()
             .iter()
-            .filter(|game| launcherx_core::import::local::needs_executable_choice(game))
+            .filter(|game| {
+                !game.hidden && launcherx_core::import::local::needs_executable_choice(game)
+            })
             .map(|game| game.id.clone())
             .collect();
         ui_pending.queue_executable_prompts(pending);
@@ -2426,7 +2437,9 @@ impl Ui {
             .borrow()
             .library
             .game(&game_id)
-            .is_some_and(launcherx_core::import::local::needs_executable_choice);
+            .is_some_and(|game| {
+                !game.hidden && launcherx_core::import::local::needs_executable_choice(game)
+            });
         if !exists {
             self.exe_prompt_queue.borrow_mut().remove(0);
             self.prompt_next_executable();
@@ -2898,7 +2911,12 @@ impl Ui {
                 state.library.normalize_launch_modes();
                 let roots = state.settings.local_library_dirs.clone();
                 let removed = if state.settings.scan_local {
-                    state.library.prune_missing_local(&roots)
+                    let pruned = state.library.prune_missing_local(&roots);
+                    // Games under a folder removed from Preferences stay in
+                    // the library but hidden; re-adding the folder (a scan
+                    // unhides them) brings them back with their edits.
+                    let (hidden, _shown) = state.library.sync_local_visibility(&roots);
+                    pruned + hidden
                 } else {
                     0
                 };
@@ -2952,7 +2970,9 @@ impl Ui {
                     .library
                     .games()
                     .iter()
-                    .filter(|game| launcherx_core::import::local::needs_executable_choice(game))
+                    .filter(|game| {
+                        !game.hidden && launcherx_core::import::local::needs_executable_choice(game)
+                    })
                     .map(|game| game.id.clone())
                     .collect();
                 self.queue_executable_prompts(pending);
