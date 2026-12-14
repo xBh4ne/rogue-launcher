@@ -38,7 +38,7 @@ path.
   <img src="docs/screenshots/desktop-preferences.jpg" width="49%" alt="Preferences">
   <img src="docs/screenshots/desktop-cover-manager.jpg" width="49%" alt="Cover manager">
   <br>
-  <sub><b>Preferences</b>: engine, folders, components and sources</sub>
+  <sub><b>Preferences</b>: engine, folders and components</sub>
   &nbsp;&nbsp;&nbsp;&nbsp;
   <sub><b>Cover manager</b>: current art and provider grids</sub>
 </p>
