@@ -115,7 +115,7 @@ pub(crate) fn image_chooser(ui: Rc<Ui>, title: &str, callback: impl Fn(PathBuf) 
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("Images"));
     filter.add_mime_type("image/*");
-    for suffix in ["png", "jpg", "jpeg", "webp", "gif", "avif"] {
+    for suffix in ["png", "jpg", "jpeg", "webp", "gif", "avif", "ico"] {
         filter.add_suffix(suffix);
     }
     let filters = gio::ListStore::new::<gtk::FileFilter>();

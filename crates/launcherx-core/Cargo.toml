@@ -21,6 +21,7 @@ shlex.workspace = true
 ureq.workspace = true
 rust-ini.workspace = true
 libc.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

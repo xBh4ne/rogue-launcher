@@ -1101,18 +1101,22 @@ impl View {
         let tx = self.tx.clone();
         let dirs = self.dirs.clone();
         std::thread::spawn(move || {
-            let bytes = match covers::cached_thumbnail(&dirs, &candidate.url) {
-                Some(path) => std::fs::read(&path).map_err(|error| error.to_string()),
-                None => fetch_image(&candidate.url),
-            };
-            let result = bytes.and_then(|bytes| {
+            let attempt = |url: &str| -> Result<Applied, String> {
+                let bytes = match covers::cached_thumbnail(&dirs, url) {
+                    Some(path) => std::fs::read(&path).map_err(|error| error.to_string()),
+                    None => fetch_image(url),
+                }?;
                 if slot.is_cover() {
-                    apply_cover_bytes(&dirs, &game, slot.grid_type(), &candidate.url, bytes)
+                    apply_cover_bytes(&dirs, &game, slot.grid_type(), url, bytes)
                         .map(Applied::Cover)
                 } else {
                     apply_asset_bytes(&dirs, &game, slot, bytes).map(Applied::Asset)
                 }
-            });
+            };
+            let mut result = attempt(&candidate.url);
+            if result.is_err() && candidate.preview != candidate.url {
+                result = attempt(&candidate.preview);
+            }
             let _ = tx.send(Message::Applied {
                 slot,
                 result,
@@ -2140,7 +2144,8 @@ fn apply_asset_bytes(
     slot: Slot,
     bytes: Vec<u8>,
 ) -> Result<ArtworkPaths, String> {
-    let extension = covers::sniff_image_extension(&bytes).unwrap_or("png");
+    let (bytes, extension) =
+        covers::normalized_image(&bytes).ok_or_else(|| "not a supported image".to_string())?;
     let dir = dirs.artwork_dir().join(slugify(&game.id));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let stem = match slot {
@@ -2150,7 +2155,7 @@ fn apply_asset_bytes(
         _ => return Err("not an asset".into()),
     };
     let path = dir.join(format!("{stem}.{extension}"));
-    write_atomic(&path, &bytes, false).map_err(|error| error.to_string())?;
+    write_atomic(&path, bytes.as_ref(), false).map_err(|error| error.to_string())?;
     for other in ["png", "jpg", "jpeg", "webp", "avif", "gif"] {
         let previous = dir.join(format!("{stem}.{other}"));
         if previous != path {
@@ -2317,7 +2322,6 @@ fn spawn_load(
                         };
                         let candidates: Vec<Candidate> = assets
                             .into_iter()
-                            .take(14)
                             .map(|asset| Candidate {
                                 preview: if asset.thumb.is_empty() {
                                     asset.url.clone()

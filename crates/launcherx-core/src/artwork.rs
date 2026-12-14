@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cover_search::{MATCH_THRESHOLD, match_score, search_variants};
-use crate::covers::sniff_image_extension;
+use crate::covers::normalized_image;
 use crate::fsutil::write_atomic;
 use crate::model::{Game, Source};
 use crate::sgdb::{Asset, AssetKind, AssetSource, SgdbClient, SgdbError};
@@ -520,15 +520,30 @@ fn choose_logo(assets: &[Asset]) -> Option<&Asset> {
 }
 
 fn download_asset(client: &SgdbClient, asset: &Asset, dir: &Path, stem: &str) -> Option<PathBuf> {
-    let bytes = match client.download(&asset.url) {
-        Ok(bytes) if !bytes.is_empty() => bytes,
-        Ok(_) => return None,
-        Err(error) => {
-            tracing::warn!("artwork download failed for {stem}: {error}");
-            return None;
+    let download = |url: &str| -> Option<Vec<u8>> {
+        match client.download(url) {
+            Ok(bytes) if !bytes.is_empty() => Some(bytes),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!("artwork download failed for {stem}: {error}");
+                None
+            }
         }
     };
-    store_image(dir, stem, &bytes)
+    if let Some(bytes) = download(&asset.url)
+        && let Some(path) = store_image(dir, stem, &bytes)
+    {
+        return Some(path);
+    }
+    // The original URL may be an undecodable/missing image while SteamGridDB's
+    // thumbnail is a plain PNG; try it before giving up on this candidate.
+    if !asset.thumb.is_empty()
+        && asset.thumb != asset.url
+        && let Some(bytes) = download(&asset.thumb)
+    {
+        return store_image(dir, stem, &bytes);
+    }
+    None
 }
 
 /// Downloads one artwork URL from a keyless source (Steam).
@@ -545,7 +560,7 @@ fn download_url(url: &str, dir: &Path, stem: &str) -> Option<PathBuf> {
 }
 
 fn store_image(dir: &Path, stem: &str, bytes: &[u8]) -> Option<PathBuf> {
-    let Some(extension) = sniff_image_extension(bytes) else {
+    let Some((bytes, extension)) = normalized_image(bytes) else {
         tracing::warn!("artwork {stem} is not a supported image");
         return None;
     };
@@ -553,7 +568,7 @@ fn store_image(dir: &Path, stem: &str, bytes: &[u8]) -> Option<PathBuf> {
         return None;
     }
     let path = dir.join(format!("{stem}.{extension}"));
-    if let Err(error) = write_atomic(&path, bytes, false) {
+    if let Err(error) = write_atomic(&path, bytes.as_ref(), false) {
         tracing::warn!("could not store artwork {stem}: {error}");
         return None;
     }

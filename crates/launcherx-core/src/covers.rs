@@ -5,6 +5,7 @@
 //! Static and animated covers are stored with different file names so the
 //! user can switch the display mode without downloading them again.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -86,6 +87,37 @@ pub fn sniff_image_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Detects an ICO/CUR header (reserved 0, type 1/2, count > 0).
+pub fn is_ico(bytes: &[u8]) -> bool {
+    bytes.len() >= 6
+        && bytes[0] == 0
+        && bytes[1] == 0
+        && matches!(bytes[2], 1 | 2)
+        && bytes[3] == 0
+        && (u16::from_le_bytes([bytes[4], bytes[5]]) > 0)
+}
+
+/// Decodes an ICO payload to PNG. SteamGridDB's official icons are mostly ICO;
+/// GTK and the image stores expect PNG, so ICO files are transcoded first.
+pub fn ico_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !is_ico(bytes) {
+        return None;
+    }
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico).ok()?;
+    let mut output = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut output, image::ImageFormat::Png).ok()?;
+    Some(output.into_inner())
+}
+
+/// Returns supported image bytes plus their extension, converting ICO payloads
+/// to PNG without touching other formats.
+pub fn normalized_image(bytes: &[u8]) -> Option<(Cow<'_, [u8]>, &'static str)> {
+    if let Some(extension) = sniff_image_extension(bytes) {
+        return Some((Cow::Borrowed(bytes), extension));
+    }
+    ico_to_png(bytes).map(|png| (Cow::Owned(png), "png"))
+}
+
 /// Saves downloaded bytes to `covers_dir` and returns the stored path.
 pub fn save_cover(
     covers_dir: &Path,
@@ -103,7 +135,7 @@ pub fn save_cover(
     }
     // Trust the payload over the URL: CDNs often serve WebP/PNG from `.jpg`
     // links. A non-image body is rejected instead of being saved as art.
-    let Some(extension) = sniff_image_extension(bytes) else {
+    let Some((bytes, extension)) = normalized_image(bytes) else {
         return Err(CoverError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "cover payload is not a supported image",
@@ -111,7 +143,7 @@ pub fn save_cover(
     };
     let extension = extension.to_string();
     let path = covers_dir.join(cover_file(game_id, kind, &extension));
-    write_atomic(&path, bytes, false)?;
+    write_atomic(&path, bytes.as_ref(), false)?;
 
     // Remove a previous automatic file of the same kind with another
     // extension (a provider can switch between JPEG, PNG and WebP). Manual
@@ -211,10 +243,11 @@ pub fn cache_thumbnail(dirs: &AppDirs, url: &str) -> Result<PathBuf, CoverError>
     if !(200..300).contains(&status) {
         return Err(CoverError::Thumbnail(format!("HTTP {status}")));
     }
-    let extension = sniff_image_extension(&bytes)
-        .ok_or_else(|| CoverError::Thumbnail("response is not an image".into()))?;
+    let Some((bytes, extension)) = normalized_image(&bytes) else {
+        return Err(CoverError::Thumbnail("response is not an image".into()));
+    };
     let path = dir.join(format!("{hash}.{extension}"));
-    write_atomic(&path, &bytes, false)?;
+    write_atomic(&path, bytes.as_ref(), false)?;
     Ok(path)
 }
 
@@ -320,6 +353,24 @@ pub fn remove_kind(dirs: &AppDirs, game_id: &str, kind: GridType) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ico_payloads_are_converted_to_png() {
+        let image = image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([(x * 16) as u8, (y * 16) as u8, 80, 255])
+        });
+        let mut ico = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut ico, image::ImageFormat::Ico).unwrap();
+        let bytes = ico.into_inner();
+        assert!(is_ico(&bytes));
+        assert_eq!(sniff_image_extension(&bytes), None);
+        let (png, extension) = normalized_image(&bytes).expect("converted");
+        assert_eq!(extension, "png");
+        assert_eq!(sniff_image_extension(png.as_ref()), Some("png"));
+        let decoded = image::load_from_memory(png.as_ref()).unwrap();
+        assert_eq!(decoded.width(), 16);
+        assert_eq!(decoded.height(), 16);
+    }
 
     #[test]
     fn names_covers_by_type() {

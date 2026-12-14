@@ -611,8 +611,11 @@ accounts, no logins, no game installation/update management.
   `index.json` negative cache; new imports are queued immediately even without
   a key, and each type tries the ranked candidates in order so a broken URL
   falls through to the next artwork. SteamGridDB asset queries do not filter
-  by MIME (most official icons are ICO); ICO or otherwise unsupported URLs are
-  normalized to their PNG thumbnail, with dimensions parsed for ranking.
+  by MIME (most official icons are ICO). ICO images are decoded to PNG when
+  stored or thumbnailed, while previews use SteamGridDB's PNG thumbnail when
+  available; unsupported URLs fall back to the thumbnail and dimensions are
+  parsed for ranking. Every returned icon/logo/hero candidate is shown in the
+  manager (no 14-item cap), and ICO is accepted by the custom image picker.
   Transient partial results are marked incomplete and retried after 5 minutes
   instead of 3 days; legacy partial entries retry immediately, while a manual
   removal clears the flag so empty slots are not refetched. Big Picture cards

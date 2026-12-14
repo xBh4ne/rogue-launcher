@@ -245,22 +245,28 @@ mod tests {
     }
 
     #[test]
-    fn ico_icons_fall_back_to_the_png_thumbnail_and_keep_dimensions() {
+    fn ico_icons_keep_their_url_and_take_dimensions_from_the_thumbnail() {
         let mut icon = asset(
             "https://cdn2.steamgriddb.com/icon/abc.ico",
             "https://cdn2.steamgriddb.com/icon/abc/32/512x512.png",
             "image/vnd.microsoft.icon",
         );
         assert!(normalize_asset(&mut icon));
-        assert_eq!(
-            icon.url,
-            "https://cdn2.steamgriddb.com/icon/abc/32/512x512.png"
-        );
+        assert_eq!(icon.url, "https://cdn2.steamgriddb.com/icon/abc.ico");
         assert_eq!((icon.width, icon.height), (512, 512));
     }
 
     #[test]
-    fn supported_images_are_kept_and_unusable_ones_are_dropped() {
+    fn unsupported_urls_fall_back_to_the_thumbnail_when_possible() {
+        let mut fallback = asset(
+            "https://cdn2.steamgriddb.com/asset/file.bin",
+            "https://cdn2.steamgriddb.com/asset/thumb.png",
+            "application/octet-stream",
+        );
+        assert!(normalize_asset(&mut fallback));
+        assert_eq!(fallback.url, "https://cdn2.steamgriddb.com/asset/thumb.png");
+        assert_eq!(fallback.mime, "image/png");
+
         let mut png = asset(
             "https://cdn2.steamgriddb.com/icon/abc.png",
             "https://cdn2.steamgriddb.com/icon_thumb/abc.png",
@@ -313,22 +319,29 @@ impl AssetKind {
     }
 }
 
-/// True for image formats supported by the storage layer (magic-byte sniffing
-/// and the image decoders). ICO is intentionally absent: SteamGridDB serves
-/// PNG thumbnails for ICO icons, which works everywhere including GTK.
+/// True for image formats supported by the storage layer (steamgriddb ICO
+/// icons are transcoded to PNG when stored or previewed).
 fn supported_image_url(url: &str, mime: &str) -> bool {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let name = path.rsplit('/').next().unwrap_or("");
     if let Some((_, extension)) = name.rsplit_once('.') {
         return matches!(
             extension.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif"
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "ico"
         );
     }
     let mime = mime.trim().to_ascii_lowercase();
     matches!(
         mime.as_str(),
-        "image/png" | "image/jpeg" | "image/jpg" | "image/webp" | "image/gif" | "image/avif"
+        "image/png"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/webp"
+            | "image/gif"
+            | "image/avif"
+            | "image/vnd.microsoft.icon"
+            | "image/x-icon"
+            | "image/ico"
     )
 }
 
@@ -344,8 +357,9 @@ fn dimensions_from_url(url: &str) -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-/// Picks a downloadable supported image for the asset. ICO icons fall back to
-/// the PNG `thumb` SteamGridDB already provides.
+/// Picks a downloadable usable image for the asset. Native ICO URLs are kept
+/// (and transcoded to PNG when stored/previewed); an unusable URL falls back
+/// to SteamGridDB's `thumb`, which is already an image.
 fn normalize_asset(asset: &mut Asset) -> bool {
     let url_ok = !asset.url.is_empty() && supported_image_url(&asset.url, &asset.mime);
     if !url_ok {
@@ -353,10 +367,17 @@ fn normalize_asset(asset: &mut Asset) -> bool {
             return false;
         }
         asset.url = asset.thumb.clone();
-        asset.mime = if asset.url.to_ascii_lowercase().contains(".jpg")
-            || asset.url.to_ascii_lowercase().contains(".jpeg")
-        {
+        let lower = asset.url.to_ascii_lowercase();
+        asset.mime = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
             "image/jpeg".to_string()
+        } else if lower.ends_with(".webp") {
+            "image/webp".to_string()
+        } else if lower.ends_with(".gif") {
+            "image/gif".to_string()
+        } else if lower.ends_with(".avif") {
+            "image/avif".to_string()
+        } else if lower.ends_with(".ico") {
+            "image/vnd.microsoft.icon".to_string()
         } else {
             "image/png".to_string()
         };
