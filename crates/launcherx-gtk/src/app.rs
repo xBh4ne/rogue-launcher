@@ -541,8 +541,6 @@ pub fn activate(
         .css_classes(["flat", "dim-label", "caption"])
         .tooltip_text(i18n::tr(lang, "about"))
         .build();
-    let version_window = window.clone();
-    version_button.connect_clicked(move |_| show_about(&version_window));
     sidebar_box.append(&version_button);
     let sidebar_revealer = gtk::Revealer::builder()
         .transition_type(gtk::RevealerTransitionType::SlideRight)
@@ -745,6 +743,10 @@ pub fn activate(
         cancelled_sessions: RefCell::new(HashSet::new()),
     });
 
+    {
+        let ui_about = ui.clone();
+        version_button.connect_clicked(move |_| show_about(&ui_about));
+    }
     cursors::apply_on_map(&ui.window);
     ui.connect_signals();
     if !start_in_bp {
@@ -4187,22 +4189,96 @@ pub(crate) fn register_icon_paths() {
     }
 }
 
-fn show_about(window: &adw::ApplicationWindow) {
-    let dialog = adw::AboutDialog::builder()
-        .application_name(APP_NAME)
-        .application_icon("io.github.xBh4ne.LauncherX")
-        .version(launcherx_core::display_version())
-        .developer_name("xBh4ne")
-        .comments("A minimal Linux launcher for Steam, Epic and DRM-free games.")
-        .website("https://github.com/xBh4ne/rogue-launcher")
-        .license_type(gtk::License::Gpl30)
+fn show_about(ui: &Rc<Ui>) {
+    let lang = ui.lang();
+    let dialog = adw::Dialog::builder()
+        .title(i18n::tr(lang, "about"))
+        .content_width(460)
         .build();
-    dialog.add_credit_section(
-        Some("Credits"),
-        &["onlinefix-linux by ZzEdovec", "Cartridges by kramo"],
-    );
+    let header = adw::HeaderBar::new();
+    let header_title =
+        adw::WindowTitle::new(APP_NAME, &format!("v{}", launcherx_core::display_version()));
+    header.set_title_widget(Some(&header_title));
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(20)
+        .margin_bottom(22)
+        .margin_start(22)
+        .margin_end(22)
+        .build();
+    let icon = gtk::Image::builder()
+        .icon_name("io.github.xBh4ne.LauncherX")
+        .pixel_size(88)
+        .halign(gtk::Align::Center)
+        .build();
+    content.append(&icon);
+    let name = gtk::Label::builder()
+        .label(APP_NAME)
+        .halign(gtk::Align::Center)
+        .justify(gtk::Justification::Center)
+        .css_classes(["title-1"])
+        .build();
+    content.append(&name);
+    let comments = gtk::Label::builder()
+        .label("A minimal Linux launcher for Steam, Epic and DRM-free games.")
+        .halign(gtk::Align::Center)
+        .justify(gtk::Justification::Center)
+        .wrap(true)
+        .build();
+    content.append(&comments);
+
+    let guide_button = gtk::Button::builder()
+        .label(i18n::tr(lang, "guide_show"))
+        .halign(gtk::Align::Center)
+        .css_classes(["suggested-action", "pill"])
+        .build();
+    {
+        let ui = ui.clone();
+        let dialog = dialog.clone();
+        guide_button.connect_clicked(move |_| {
+            crate::setup_guide::show(ui.clone());
+            dialog.close();
+        });
+    }
+    content.append(&guide_button);
+
+    let credits_title = gtk::Label::builder()
+        .label("Credits")
+        .halign(gtk::Align::Center)
+        .margin_top(6)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    content.append(&credits_title);
+    for credit in ["onlinefix-linux by ZzEdovec", "Cartridges by kramo"] {
+        let label = gtk::Label::builder()
+            .label(credit)
+            .halign(gtk::Align::Center)
+            .css_classes(["caption"])
+            .build();
+        content.append(&label);
+    }
+
+    let website = gtk::LinkButton::builder()
+        .uri("https://github.com/xBh4ne/rogue-launcher")
+        .label("github.com/xBh4ne/rogue-launcher")
+        .halign(gtk::Align::Center)
+        .build();
+    content.append(&website);
+    let license = gtk::Label::builder()
+        .label("GNU General Public License v3.0")
+        .halign(gtk::Align::Center)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    content.append(&license);
+
+    let toolbar = adw::ToolbarView::builder().build();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&content));
+    dialog.set_child(Some(&toolbar));
     cursors::apply_on_map(&dialog);
-    dialog.present(Some(window));
+    dialog.present(Some(&ui.window));
 }
 
 #[cfg(test)]

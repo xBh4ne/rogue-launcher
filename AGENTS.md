@@ -390,6 +390,12 @@ accounts, no logins, no game installation/update management.
   negative marker), then the cover, then the launcher icon.
 - UI language (English/Italian) is auto-detected from the system locale and can
   be changed in Preferences (applies after restart).
+- The introduction guide (`setup_guide.rs`) is a multipage modal shown on
+  first run: page one is the original system-packages setup, then library,
+  covers, launching and Big Picture pages with Back/Next, dots, Skip and a
+  final Start button. Any close marks it seen (`hide_setup_guide`); there is
+  no "do not show again" switch. The sidebar version button opens a custom
+  About dialog whose **Show introductory guide** entry reopens it.
 - Big Picture: fullscreen in the same window (`--big-picture`, Auto-start or
   the header button; inside it Ctrl+B still leaves), dark palette with a cached
   blurred backdrop, a PS5-inspired Home

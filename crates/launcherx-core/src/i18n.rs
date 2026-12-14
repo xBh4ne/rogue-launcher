@@ -352,9 +352,187 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             En => "Copy command",
             It => "Copia comando",
         },
-        "setup_dont_show" => match lang {
-            En => "Do not show again",
-            It => "Non mostrare più",
+        "guide_title" => match lang {
+            En => "Introduction guide",
+            It => "Guida introduttiva",
+        },
+        "guide_skip" => match lang {
+            En => "Skip guide",
+            It => "Salta la guida",
+        },
+        "guide_back" => match lang {
+            En => "Back",
+            It => "Indietro",
+        },
+        "guide_next" => match lang {
+            En => "Next",
+            It => "Avanti",
+        },
+        "guide_start" => match lang {
+            En => "Start",
+            It => "Inizia",
+        },
+        "guide_show" => match lang {
+            En => "Show introductory guide",
+            It => "Mostra guida introduttiva",
+        },
+        "guide_library_title" => match lang {
+            En => "All your games in one grid",
+            It => "Tutti i giochi in un'unica griglia",
+        },
+        "guide_library_body" => match lang {
+            En => {
+                "Steam, Epic and DRM-free games gathered in one fast grid. No store accounts and no logins: everything is read from your own libraries and folders."
+            }
+            It => {
+                "Giochi Steam, Epic e DRM-free raccolti in un'unica griglia veloce. Nessun account e nessun login: tutto viene letto dalle tue librerie e cartelle."
+            }
+        },
+        "guide_library_steam" => match lang {
+            En => "Steam games are imported automatically and launched through Steam.",
+            It => "I giochi Steam vengono importati in automatico e avviati tramite Steam.",
+        },
+        "guide_library_epic" => match lang {
+            En => "Epic games are imported locally and launched with the official launcher.",
+            It => "I giochi Epic vengono importati in locale e avviati con il launcher ufficiale.",
+        },
+        "guide_library_local" => match lang {
+            En => "Add a folder in Preferences: every subfolder is a game, even without a store.",
+            It => {
+                "Aggiungi una cartella nelle Preferenze: ogni sottocartella è un gioco, anche senza store."
+            }
+        },
+        "guide_library_categories" => match lang {
+            En => "The sidebar groups games by source, with counts and a live search (Ctrl+K).",
+            It => {
+                "La barra laterale raggruppa i giochi per origine, con contatori e ricerca live (Ctrl+K)."
+            }
+        },
+        "guide_covers_title" => match lang {
+            En => "Covers that download themselves",
+            It => "Copertine che si scaricano da sole",
+        },
+        "guide_covers_body" => match lang {
+            En => {
+                "Static and animated covers come from SteamGridDB and Steam. Steam needs no API key, so even a fresh install gets artwork, and new games also fetch their Big Picture hero, logo and icon."
+            }
+            It => {
+                "Copertine statiche e animate da SteamGridDB e Steam. Steam non richiede chiave API: anche senza configurare nulla il tuo gioco ha una copertina, e i nuovi giochi scaricano anche hero, logo e icona per Big Picture."
+            }
+        },
+        "guide_covers_global" => match lang {
+            En => {
+                "In Preferences you choose cover size and whether animated covers play on the desktop."
+            }
+            It => {
+                "Nelle Preferenze scegli dimensione e se le copertine animate devono animarsi sul desktop."
+            }
+        },
+        "guide_covers_manager" => match lang {
+            En => {
+                "The pencil on a tile opens the cover manager: static and animated covers stay independent, and the per-game display type is its own choice."
+            }
+            It => {
+                "La matita sulla tile apre il gestore copertine: statica e animata restano indipendenti e il tipo mostrato sul desktop si sceglie lì."
+            }
+        },
+        "guide_covers_local" => match lang {
+            En => {
+                "Your own uploaded images are remembered per game, under the Local switch next to the providers."
+            }
+            It => {
+                "Le tue immagini caricate restano ricordate per gioco, sotto lo switch Locali accanto ai provider."
+            }
+        },
+        "guide_play_title" => match lang {
+            En => "Click and play",
+            It => "Clicca e gioca",
+        },
+        "guide_play_launch" => match lang {
+            En => {
+                "Click a tile to launch. The pencil opens the editor: name, executable, arguments and, for Windows games, Proton and prefix."
+            }
+            It => {
+                "Clicca una tile per avviare. La matita apre l'editor: nome, eseguibile, argomenti e, per i giochi Windows, Proton e prefisso."
+            }
+        },
+        "guide_play_windows" => match lang {
+            En => {
+                "Windows games run through Proton; an online-fix is detected automatically and keeps the Steam overlay."
+            }
+            It => {
+                "I giochi Windows girano con Proton; un online-fix viene rilevato in automatico e mantiene l'overlay di Steam."
+            }
+        },
+        "guide_play_components" => match lang {
+            En => {
+                "Windows components install before the first launch (winetricks is bundled). If one fails, the game still starts."
+            }
+            It => {
+                "I componenti Windows si installano prima del primo avvio (winetricks è incluso). Se uno fallisce, il gioco parte comunque."
+            }
+        },
+        "guide_play_close" => match lang {
+            En => {
+                "Prefer it out of the way? A desktop-only switch closes the launcher when a game starts."
+            }
+            It => {
+                "Lo vuoi tra i piedi? Uno switch (solo desktop) chiude il launcher quando parte un gioco."
+            }
+        },
+        "guide_bp_title" => match lang {
+            En => "Big Picture, from the couch",
+            It => "Big Picture, dal divano",
+        },
+        "guide_bp_body" => match lang {
+            En => {
+                "The same library in a fullscreen, controller-first presentation: Home, Library, game detail and settings, with colours derived from the selected cover. It never edits covers and always uses static artwork."
+            }
+            It => {
+                "La stessa libreria in una presentazione a schermo intero pensata per il controller: Home, Libreria, dettaglio gioco e impostazioni, con i colori ricavati dalla copertina selezionata. Non modifica mai le copertine e usa sempre artwork statico."
+            }
+        },
+        "guide_bp_enter" => match lang {
+            En => {
+                "Open it with the centre button on your controller, the expand icon in the header, or when the launcher starts."
+            }
+            It => {
+                "Aprilo con il tasto centrale del controller, con l'icona di espansione in alto o facendolo partire all'avvio."
+            }
+        },
+        "guide_bp_exit" => match lang {
+            En => {
+                "B or Esc takes you back, and leaving is immediate: no modal to drive with the pad."
+            }
+            It => {
+                "B o Esc ti riportano indietro e l'uscita è immediata: nessuna modale da pilotare col pad."
+            }
+        },
+        "guide_finish_title" => match lang {
+            En => "You're all set",
+            It => "Tutto pronto",
+        },
+        "guide_finish_shortcuts" => match lang {
+            En => "Useful keys: Ctrl+R rescans, Ctrl+B toggles the sidebar, Ctrl+K searches.",
+            It => {
+                "Tasti utili: Ctrl+R rifà la scansione, Ctrl+B mostra/nasconde la barra laterale, Ctrl+K cerca."
+            }
+        },
+        "guide_finish_auto" => match lang {
+            En => {
+                "Folders keep themselves updated: games copied into a configured folder appear on their own, no refresh needed."
+            }
+            It => {
+                "Le cartelle si aggiornano da sole: i giochi copiati in una cartella configurata compaiono senza dover aggiornare a mano."
+            }
+        },
+        "guide_finish_reopen" => match lang {
+            En => {
+                "Want to see this guide again? Click the version number at the bottom of the sidebar to open About, then “Show introductory guide”."
+            }
+            It => {
+                "Vuoi rivedere questa guida? Clicca il numero di versione in basso nella barra laterale per aprire About, poi “Mostra guida introduttiva”."
+            }
         },
         "setup_umu_note" => match lang {
             En => {

@@ -192,9 +192,14 @@ path.
   Windows components appear only for Windows Proton launches. **Remove game**
   deletes the local folder after confirmation; Steam and Epic entries have no
   remove action.
-- **First-run guide**: a short modal with what the system must provide, the
-  install command for Arch, Debian/Ubuntu or Fedora detected from the system,
-  a copy button and a "do not show again" switch.
+- **Introduction guide**: a short multipage modal (Back/Next, dots, Skip)
+  shown on first run. The first page lists what the system must provide, with
+  the install command for Arch, Debian/Ubuntu or Fedora detected from the
+  system and a copy button; the following pages explain the library, covers,
+  launching and Big Picture. Closing it in any way marks it as seen, and it
+  can be reopened any time from About (the version number in the sidebar):
+  **Show introductory guide**. The About dialog also carries the version,
+  credits, project page and license.
 - **Preferences** for the global Proton, closing the launcher when a game
   starts (desktop only), environment variables, local game folders and
   WINEPREFIX parent, Windows components, import sources, covers
