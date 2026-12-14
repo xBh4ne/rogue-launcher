@@ -224,6 +224,15 @@ accounts, no logins, no game installation/update management.
   file reached the library card. Settings and library writes
   from dialogs are debounced; the game editor writes the library after a short
   pause instead of on every focus change.
+- Mouse-wheel scrolling is smooth across the app (`smooth_scroll.rs`): every
+  list/grid scroller (desktop grid, cover manager, Preferences/editor dialogs,
+  Big Picture Library/Search/Settings) animates wheel notches toward a target
+  with a frame-clock exponential tween (step = 12% of the viewport, clamped
+  48-128 px). Only `ScrollUnit::Wheel` is intercepted; touchpad/surface events
+  stay native, custom handlers (Big Picture Home rail) still receive vertical
+  wheel, external adjustment changes cancel the tween, and no tick runs when
+  settled. Dialogs attach scrollers recursively after presentation for
+  libadwaita's internal PreferencesPage scroller.
 - The desktop has a single Cartridges-style grid view: no list mode, no view
   switch and no size slider. The grid is a custom `GtkLayoutManager`
   (`card_grid.rs`, `CardGrid` + `GridLayout`), not a FlowBox: GTK has no

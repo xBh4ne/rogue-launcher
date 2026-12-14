@@ -589,6 +589,7 @@ pub fn activate(
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .child(&grid)
         .build();
+    crate::smooth_scroll::install(&scrolled);
     let empty_add = gtk::Button::builder()
         .label(i18n::tr(lang, "add_folder"))
         .halign(gtk::Align::Center)

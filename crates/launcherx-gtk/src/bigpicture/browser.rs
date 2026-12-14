@@ -252,6 +252,7 @@ impl Browser {
             .build();
 
         super::apply_focus_bleed(&scroller, rows_box.upcast_ref::<gtk::Widget>());
+        crate::smooth_scroll::install(&scroller);
         // Wider horizontal bleed: the selected cover's shadow is blurred much
         // further than a focus ring and was clipped at the scroller edges.
         scroller.set_margin_start(-GRID_BLEED);

@@ -160,6 +160,7 @@ impl SettingsPage {
             .child(&right_box)
             .build();
         apply_focus_bleed(&right_scroll, right_box.upcast_ref::<gtk::Widget>());
+        crate::smooth_scroll::install(&right_scroll);
         let right_area = gtk::Overlay::builder()
             .child(&right_scroll)
             .hexpand(true)

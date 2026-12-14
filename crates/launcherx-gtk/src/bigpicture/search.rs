@@ -722,6 +722,7 @@ impl SearchOverlay {
             .build();
         results_scroll.set_size_request(-1, 292);
         apply_focus_bleed(&results_scroll, results.upcast_ref::<gtk::Widget>());
+        crate::smooth_scroll::install(&results_scroll);
         let empty = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)

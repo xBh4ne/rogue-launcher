@@ -1428,6 +1428,7 @@ pub fn open_editor(ui: Rc<Ui>, game_id: &str) {
 
     cursors::apply_on_map(&dialog);
     dialog.present(Some(&ui.window));
+    crate::smooth_scroll::attach_window(&ui.window);
     if std::env::var_os("LX_INFO_BOUNDS").is_some() {
         let body = info_body.clone();
         let info_group = info_group.clone();
@@ -2017,6 +2018,7 @@ pub fn open_settings(ui: Rc<Ui>) {
     );
     cursors::apply_on_map(&dialog);
     dialog.present(Some(&ui.window));
+    crate::smooth_scroll::attach_window(&ui.window);
     tracing::debug!("preferences built in {:?}", started.elapsed());
 }
 

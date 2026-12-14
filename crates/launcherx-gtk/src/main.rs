@@ -17,6 +17,7 @@ mod game_session;
 mod gamepad;
 mod jobs;
 mod setup_guide;
+mod smooth_scroll;
 mod status;
 mod thumbs;
 mod wakeup;

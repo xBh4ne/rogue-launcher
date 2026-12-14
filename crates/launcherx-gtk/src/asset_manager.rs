@@ -335,6 +335,7 @@ pub fn open(ui: Rc<Ui>, game_id: &str, parent: &impl IsA<gtk::Widget>) {
         .child(&stack)
         .build();
     scrolled.set_has_frame(false);
+    crate::smooth_scroll::install(&scrolled);
     let switch_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .halign(gtk::Align::Center)
