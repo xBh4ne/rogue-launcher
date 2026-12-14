@@ -1128,10 +1128,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         },
         "sgdb_key_desc" => match lang {
             En => {
-                "Required for SteamGridDB art and cover search. Create a key in your SteamGridDB account settings."
+                r#"Required for SteamGridDB art and cover search. To get your API key, go <a href="https://www.steamgriddb.com/profile/preferences/api">here</a>."#
             }
             It => {
-                "Necessaria per le griglie SteamGridDB e per Sfoglia copertine. Crea una chiave nelle impostazioni del tuo account SteamGridDB."
+                r#"Necessaria per le griglie SteamGridDB e per Sfoglia copertine. Per ottenere la chiave API vai <a href="https://www.steamgriddb.com/profile/preferences/api">qui</a>."#
             }
         },
         "rawg_key_desc" => match lang {
