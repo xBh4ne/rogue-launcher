@@ -301,7 +301,13 @@ accounts, no logins, no game installation/update management.
   on the single shared artwork worker, so Big Picture heroes, logos and icons
   are cached even if the console view has not been opened yet. Directory
   monitors cover both the configured roots and their direct game folders, and
-  are refreshed after every scan and folder change.
+  are refreshed after every scan and folder change. A sleeping watcher thread
+  fingerprints the roots every two seconds as a safety net for filesystems
+  without events (it never wakes the main loop unless something changed), and
+  startup compares the on-disk layout with the library
+  (`import::local::local_layout_changed`) so games added while the launcher
+  was closed are scanned in the background instead of needing a manual
+  refresh; unchanged startups still scan nothing.
   Queries progress from the exact title to normalized, subtitle/edition-trimmed,
   franchise-prefix and Roman/Arabic variants; every result is validated with a
   similarity score so a sequel or remaster cannot be picked by mistake.

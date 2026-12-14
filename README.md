@@ -390,8 +390,11 @@ the resolved launch command and `--launch <game-id>` starts a game directly
    button shown while no local games exist) and select a folder: each direct
    subfolder becomes a game. If several executables look plausible, the editor
    asks you to choose; the choice is remembered. Add more folders in the same
-   section and rescan. A rescan drops local games whose folder was deleted;
-   games on an unmounted drive (missing parent folder) are kept.
+   section and rescan. New games copied into a folder are picked up
+   automatically (also after a restart); removing a folder there hides its
+   games without deleting anything, and re-adding it brings them back. A
+   rescan drops local games whose folder was deleted; games on an unmounted
+   drive (missing parent folder) are kept.
 4. **Edit a game.** Right-click a grid tile.
    The editor autosaves on focus loss and switch changes. For local games,
    **Remove game** deletes the game folder from disk (with an optional switch

@@ -6,6 +6,7 @@
 //! treated as a game; the root itself is also considered when it contains an
 //! executable. Rescanning keeps ids stable, so user edits survive.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -341,6 +342,87 @@ fn humanize_executable(stem: &str) -> Option<String> {
     }
 }
 
+/// Cheap fingerprint of the configured game folders: the roots, their direct
+/// children and the names directly inside those children. A background
+/// watcher compares it periodically, so a game copied into a folder is
+/// noticed even on filesystems where filesystem events never arrive. This
+/// only lists two directory levels; it never walks a game tree.
+pub fn folder_signature(roots: &[PathBuf]) -> u64 {
+    let mut lines: Vec<String> = Vec::new();
+    for root in roots {
+        lines.push(format!("root {}", root.display()));
+        let Ok(entries) = fs::read_dir(root) else {
+            lines.push("missing".into());
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for child in children {
+            let is_dir = child.is_dir();
+            lines.push(format!(
+                "{} {}",
+                if is_dir { "d" } else { "f" },
+                child.display()
+            ));
+            if is_dir && let Ok(inner) = fs::read_dir(&child) {
+                let mut names: Vec<String> = inner
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                for name in names {
+                    lines.push(format!("  {name}"));
+                }
+            }
+        }
+    }
+    lines.sort();
+    u64::from_str_radix(&crate::util::fnv1a_bytes(lines.join("\n").as_bytes()), 16).unwrap_or(0)
+}
+
+/// Whether the folders on disk still match the imported local games: a new
+/// direct child folder under a configured root, or a known game folder that
+/// vanished. Used at startup so games added while the launcher was closed
+/// are picked up without a manual rescan, while the common case (nothing
+/// changed) costs only listing the configured roots.
+pub fn local_layout_changed(roots: &[PathBuf], games: &[Game]) -> bool {
+    let known: HashSet<PathBuf> = games
+        .iter()
+        .filter(|game| game.source == Source::Local)
+        .filter_map(|game| game.meta_path(meta::ROOT))
+        .map(|root| root.canonicalize().unwrap_or(root))
+        .collect();
+    for root in roots {
+        let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+        // The root itself is a game folder: its children are game internals.
+        if known.contains(root) || known.contains(&canonical_root) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let child = entry.path();
+            let canonical_child = child.canonicalize().unwrap_or(child.clone());
+            if !known.contains(&child) && !known.contains(&canonical_child) {
+                return true;
+            }
+        }
+        for game_root in &known {
+            let parent = game_root.parent();
+            if (parent == Some(root.as_path()) || parent == Some(canonical_root.as_path()))
+                && !game_root.is_dir()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Re-scans a single root and returns only games that were not already known.
 pub fn import_new(
     roots: &[PathBuf],
@@ -439,6 +521,60 @@ mod tests {
         assert!(fixed.executable.is_some());
         assert!(!needs_executable_choice(&fixed));
         assert_eq!(fixed.launch_mode, LaunchMode::Umu);
+    }
+
+    #[test]
+    fn folder_signature_tracks_direct_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        make_game(&root, "One");
+        let roots = vec![root.clone()];
+        let signature = folder_signature(&roots);
+        assert_eq!(signature, folder_signature(&roots));
+
+        // A file appearing inside an existing game folder changes it.
+        fs::write(root.join("One/late.exe"), b"x").unwrap();
+        assert_ne!(signature, folder_signature(&roots));
+
+        // And so does a brand-new game folder.
+        let changed = folder_signature(&roots);
+        make_game(&root, "Two");
+        assert_ne!(changed, folder_signature(&roots));
+    }
+
+    #[test]
+    fn layout_changed_detects_new_and_vanished_game_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("games");
+        make_game(&root, "One");
+        let roots = vec![root.clone()];
+        let report = import(&roots);
+        assert!(!local_layout_changed(&roots, &report.games));
+
+        // A folder that is not an imported game yet: scan needed.
+        let extra = root.join("Not imported yet");
+        fs::create_dir_all(&extra).unwrap();
+        assert!(local_layout_changed(&roots, &report.games));
+        fs::remove_dir_all(&extra).unwrap();
+        assert!(!local_layout_changed(&roots, &report.games));
+
+        // A known game folder vanished: scan needed to prune it.
+        fs::remove_dir_all(root.join("One")).unwrap();
+        assert!(local_layout_changed(&roots, &report.games));
+    }
+
+    #[test]
+    fn layout_changed_ignores_a_root_that_is_itself_a_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("single-game");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("Game.exe"), vec![0u8; 100_000]).unwrap();
+        fs::write(root.join("bin/helper.exe"), vec![0u8; 100_000]).unwrap();
+        let roots = vec![root.clone()];
+        let report = import(&roots);
+        assert_eq!(report.games.len(), 1);
+        // `bin` is game internals, not an unimported game.
+        assert!(!local_layout_changed(&roots, &report.games));
     }
 
     #[test]

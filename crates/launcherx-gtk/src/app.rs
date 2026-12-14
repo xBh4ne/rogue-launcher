@@ -283,6 +283,9 @@ pub struct Ui {
     /// Prevents a progress tick every 120 ms from flooding a screen reader.
     status_announced: Cell<Option<Instant>>,
     scan_task: RefCell<Option<crate::status::TaskHandle>>,
+    /// Generation of the polling folder watcher; bumping it retires the
+    /// previous watcher thread (see `spawn_folder_watcher`).
+    folder_watcher_generation: Arc<AtomicU64>,
     cover_task: RefCell<Option<crate::status::TaskHandle>>,
     launch_tasks: RefCell<HashMap<String, crate::status::TaskHandle>>,
     remove_tasks: RefCell<HashMap<String, crate::status::TaskHandle>>,
@@ -379,6 +382,15 @@ pub fn activate(
     if library_dirty {
         let _ = loaded_library.library.save();
     }
+    // Games copied into a configured folder while the launcher was closed
+    // are not in the library yet. Listing the roots is cheap; only when the
+    // layout actually changed do we schedule the usual background scan, so
+    // the common startup still scans nothing.
+    let local_layout_changed = loaded_settings.settings.scan_local
+        && import::local::local_layout_changed(
+            &loaded_settings.settings.local_library_dirs,
+            loaded_library.library.games(),
+        );
     let lang = i18n::resolve(loaded_settings.settings.language.as_deref());
     let mut warnings = Vec::new();
     if let Some(warning) = loaded_settings.warning {
@@ -694,6 +706,7 @@ pub fn activate(
         status_fade: Rc::new(RefCell::new(None)),
         status_announced: Cell::new(None),
         scan_task: RefCell::new(None),
+        folder_watcher_generation: Arc::new(AtomicU64::new(0)),
         cover_task: RefCell::new(None),
         launch_tasks: RefCell::new(HashMap::new()),
         remove_tasks: RefCell::new(HashMap::new()),
@@ -853,7 +866,7 @@ pub fn activate(
     let deferred = ui.clone();
     glib::timeout_add_local_once(std::time::Duration::from_millis(1), move || {
         tracing::info!("window ready in {:?}", started.elapsed());
-        if scan_on_start {
+        if scan_on_start || local_layout_changed {
             deferred.start_scan();
         }
     });
@@ -2338,8 +2351,12 @@ impl Ui {
 
     pub fn setup_monitors(self: &Rc<Self>) {
         let mut paths = Vec::new();
+        let mut local_roots: Vec<PathBuf> = Vec::new();
         {
             let state = self.state.borrow();
+            if state.settings.scan_local {
+                local_roots = state.settings.local_library_dirs.clone();
+            }
             for root in &state.settings.local_library_dirs {
                 if !root.is_dir() {
                     continue;
@@ -2407,6 +2424,45 @@ impl Ui {
             monitors.push(monitor);
         }
         self.state.borrow_mut().monitors = monitors;
+        self.spawn_folder_watcher(local_roots);
+    }
+
+    /// Polling safety net behind the filesystem monitors. Some filesystems
+    /// (external drives, network mounts) never deliver events, and a copy
+    /// that finishes while a scan re-creates the monitors can fall into the
+    /// gap. A sleeping thread fingerprints the configured roots every two
+    /// seconds and asks for a scan only when something actually changed, so
+    /// the main loop stays quiet while nothing happens. Each call retires
+    /// the previous thread through the generation counter.
+    fn spawn_folder_watcher(self: &Rc<Self>, roots: Vec<PathBuf>) {
+        let generation = self
+            .folder_watcher_generation
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+        if roots.is_empty() {
+            return;
+        }
+        let watch = self.folder_watcher_generation.clone();
+        let tx = self.tx.clone();
+        std::thread::Builder::new()
+            .name("launcherx-folders".into())
+            .spawn(move || {
+                let mut signature = import::local::folder_signature(&roots);
+                loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if watch.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    let current = import::local::folder_signature(&roots);
+                    if current != signature {
+                        signature = current;
+                        if tx.send(Job::LibraryFoldersChanged).is_err() {
+                            return;
+                        }
+                    }
+                }
+            })
+            .ok();
     }
 
     pub fn queue_executable_prompts(self: &Rc<Self>, ids: Vec<String>) {
@@ -2894,6 +2950,10 @@ impl Ui {
 
     fn handle_job(self: &Rc<Self>, job: Job) {
         match job {
+            Job::LibraryFoldersChanged => {
+                tracing::info!("local folders changed, rescanning");
+                self.start_scan();
+            }
             Job::ScanProgress { done, total } => {
                 if let Some(task) = self.scan_task.borrow().as_ref() {
                     task.progress(done, Some(total));

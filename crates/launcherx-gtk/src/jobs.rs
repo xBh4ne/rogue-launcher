@@ -62,6 +62,9 @@ pub enum CoverTarget {
 pub enum Job {
     /// Library scan finished.
     Scanned(ImportReport),
+    /// The background folder watcher noticed a change under a configured
+    /// local root that filesystem events did not deliver.
+    LibraryFoldersChanged,
     /// One enabled import source finished (source-based progress).
     ScanProgress { done: usize, total: usize },
     /// An animated cover frame was decoded in a worker thread.
