@@ -50,6 +50,8 @@ package() {
     "$pkgdir/usr/share/rogue-launcher/winetricks"
   install -Dm644 third_party/winetricks/COPYING \
     "$pkgdir/usr/share/rogue-launcher/winetricks-COPYING"
+  install -Dm644 third_party/newtonsoft-json/LICENSE.md \
+    "$pkgdir/usr/share/rogue-launcher/newtonsoft-json-LICENSE.md"
   for font in assets/fonts/GoogleSans-*.ttf; do
     install -Dm644 "$font" \
       "$pkgdir/usr/share/rogue-launcher/fonts/$(basename "$font")"

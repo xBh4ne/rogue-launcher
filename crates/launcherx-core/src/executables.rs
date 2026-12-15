@@ -274,6 +274,15 @@ pub fn select_executable(root: &Path) -> ExecutableSelection {
     if let Some(native) = preferred_native(&all, &folder) {
         return ExecutableSelection::Unique(native);
     }
+    // Photon Launcher online-fix releases store their server selector in
+    // Launcher.exe (next to OnlineFix.json/launch_data.of*); that is the game
+    // entry point, not the inner exe it eventually starts.
+    if let Some(launcher) = all
+        .iter()
+        .find(|candidate| crate::fixes::is_photon_launcher(&candidate.path))
+    {
+        return ExecutableSelection::Unique(launcher.clone());
+    }
     let mut candidates: Vec<ExecutableCandidate> = all
         .into_iter()
         .filter(|candidate| candidate.score > 0)
@@ -596,6 +605,26 @@ mod tests {
         let candidates = find_executables(&game);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].display_name(), "Game.exe");
+    }
+
+    #[test]
+    fn photon_launcher_is_selected_over_the_inner_game_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Crime Simulator");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("Crime Simulator.exe"), vec![0u8; 2_000_000]).unwrap();
+        fs::write(game.join("Launcher.exe"), vec![0u8; 1_000_000]).unwrap();
+        fs::write(
+            game.join("OnlineFix.json"),
+            br#"{"exe":"Crime Simulator.exe"}"#,
+        )
+        .unwrap();
+        match select_executable(&game) {
+            ExecutableSelection::Unique(candidate) => {
+                assert_eq!(candidate.display_name(), "Launcher.exe");
+            }
+            other => panic!("expected Launcher.exe, got {other:?}"),
+        }
     }
 
     #[test]

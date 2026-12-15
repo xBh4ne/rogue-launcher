@@ -155,7 +155,13 @@ accounts, no logins, no game installation/update management.
   already missing folder still removes the entry.
 - Online-fix: detect markers/DLLs near the executable, parse
   `RealAppId`/`FakeAppId`, build overrides from the current files; user overrides
-  win. Reference behaviour comes from `onlinefix-linux`.
+  win. Reference behaviour comes from `onlinefix-linux`. Photon Launcher
+  releases (`OnlineFix.json` or `launch_data.of*` beside `Launcher.exe`) are
+  detected explicitly: importer/launch prefer `Launcher.exe` as the entry point,
+  and before spawning `Newtonsoft.Json.dll` is copied next to it when missing
+  (from the game's managed folder, else the bundled MIT fallback in
+  `third_party/newtonsoft-json`, included in the binary) so Wine-Mono can
+  resolve it before the launcher's embedded resolver runs.
 - Covers: static and animated are stored separately; the UI can switch between
   them. When animated grids are missing, SteamGridDB falls back to static ones.
   Animated WebP, GIF and APNG frames are decoded with the Rust `image` and

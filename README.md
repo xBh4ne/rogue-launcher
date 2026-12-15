@@ -326,6 +326,12 @@ SteamOverlayGameId=<FakeAppId or 480>
 LD_PRELOAD=<Steam ubuntu12_32 and ubuntu12_64 gameoverlayrenderer.so>
 ```
 
+Photon Launcher online-fix releases (`OnlineFix.json` or `launch_data.of*`
+beside `Launcher.exe`) are detected automatically: the launcher starts
+`Launcher.exe` (even if the inner game exe was selected), and copies
+`Newtonsoft.Json.dll` next to it when missing — using the game's own managed
+copy or the bundled MIT fallback — so Wine-Mono can start the launcher.
+
 `PROTON_USE_WINED3D` and `PROTON_ENABLE_WAYLAND` are deliberately left unset:
 Proton treats any non-empty string (including `"false"`) as enabled, which
 breaks the native-only DLL overrides and the game window. Overrides are detected
@@ -393,6 +399,9 @@ release. Read the full [AI assistance notice](AI_NOTICE.md).
 - [winetricks](https://github.com/Winetricks/winetricks) (LGPL-2.1-or-later)
   for installing Windows components. The bundled script is in
   `third_party/winetricks`, with its license.
+- [Newtonsoft.Json](https://www.newtonsoft.com/json) (MIT): fallback assembly
+  copied next to online-fix Photon Launchers, shipped in
+  `third_party/newtonsoft-json` with its license.
 - [Google Sans](https://github.com/googlefonts/googlesans) (SIL Open Font
   License 1.1): bundled UI font, shipped as static instances in
   `assets/fonts/GoogleSans-*.ttf` with `assets/fonts/OFL.txt`.

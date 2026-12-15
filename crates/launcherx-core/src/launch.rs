@@ -113,12 +113,35 @@ impl LaunchPlan {
         let online_fix = fix_info
             .as_ref()
             .map_or(game.online_fix, |info| info.detected);
+        // Photon Launcher releases (`OnlineFix.json`/`launch_data.of*` next to
+        // Launcher.exe) must start Launcher.exe so the user can select a
+        // server; launching the game exe directly skips that step.
+        let effective_executable = if online_fix && game.is_windows() {
+            fix_info
+                .as_ref()
+                .and_then(|info| info.photon_launcher.clone())
+                .or_else(|| game.executable.clone())
+        } else {
+            game.executable.clone()
+        };
+        if let Some(launcher) = fix_info
+            .as_ref()
+            .and_then(|info| info.photon_launcher.as_ref())
+            && game.executable.as_deref() != Some(launcher.as_path())
+        {
+            tracing::info!(
+                "online-fix Photon Launcher detected; launching {}",
+                launcher.display()
+            );
+        }
         // Steam/Epic imports with an online fix must leave the store client and
         // run through Proton, exactly like local fixes. This also repairs
         // libraries imported before the importer stored the right mode.
         let mode = if online_fix
             && game.is_windows()
-            && game.executable.as_ref().is_some_and(|path| path.is_file())
+            && effective_executable
+                .as_ref()
+                .is_some_and(|path| path.is_file())
         {
             LaunchMode::Umu
         } else {
@@ -230,8 +253,7 @@ impl LaunchPlan {
                 }
             }
             LaunchMode::Umu => {
-                let executable = game
-                    .executable
+                let executable = effective_executable
                     .clone()
                     .filter(|path| path.is_file())
                     .ok_or(LaunchError::MissingExecutable)?;
@@ -352,6 +374,11 @@ impl LaunchPlan {
                 Ok(true) => tracing::info!("patched online-fix ini: swapped RealAppId to fake id"),
                 Ok(false) => {}
                 Err(error) => tracing::warn!("could not patch online-fix ini: {error}"),
+            }
+            match fixes::ensure_photon_launcher_runtime(fix) {
+                Ok(true) => {}
+                Ok(false) => {}
+                Err(error) => tracing::warn!("could not prepare Photon Launcher runtime: {error}"),
             }
         }
         let log_dir = dirs.logs_dir();
@@ -679,6 +706,54 @@ mod tests {
         assert_eq!(plan.env["SteamOverlayGameId"], "480");
         assert_eq!(plan.env["SteamAppId"], "480");
         assert!(plan.env["WINEDLLOVERRIDES"].contains("onlinefix64=n"));
+    }
+
+    #[test]
+    fn photon_launcher_online_fix_launches_launcher_exe() {
+        let root = tempfile::tempdir().unwrap();
+        let proton = root.path().join("Proton");
+        fs::create_dir_all(&proton).unwrap();
+        fs::write(proton.join("proton"), b"").unwrap();
+        let game_dir = root.path().join("Crime Simulator");
+        fs::create_dir_all(&game_dir).unwrap();
+        let inner = game_dir.join("Crime Simulator.exe");
+        let launcher = game_dir.join("Launcher.exe");
+        fs::write(&inner, b"x").unwrap();
+        fs::write(&launcher, b"x").unwrap();
+        fs::write(
+            game_dir.join("OnlineFix.json"),
+            br#"{"exe":"Crime Simulator.exe"}"#,
+        )
+        .unwrap();
+        fs::write(game_dir.join("winmm.dll"), b"x").unwrap();
+        let mut game = Game::new(
+            "local:1",
+            "Crime Simulator",
+            crate::model::Source::Local,
+            LaunchMode::Umu,
+        );
+        game.executable = Some(inner);
+        game.meta.insert(
+            crate::model::meta::ROOT.to_string(),
+            serde_json::Value::String(game_dir.display().to_string()),
+        );
+        game.meta.insert(
+            crate::model::meta::PLATFORM.to_string(),
+            serde_json::Value::String("windows".into()),
+        );
+        let dirs = AppDirs::from_root(&root.path().join("app"));
+        let settings = Settings {
+            proton_path: Some(proton.clone()),
+            use_steam_runtime: false,
+            umu_run: None,
+            ..Default::default()
+        };
+        let plan = LaunchPlan::build(&game, &settings, &dirs).unwrap();
+        assert_eq!(plan.mode, LaunchMode::Umu);
+        assert_eq!(plan.program, proton.join("proton"));
+        assert_eq!(plan.args[0], "run");
+        assert_eq!(plan.args[1], launcher.display().to_string());
+        assert!(plan.env["WINEDLLOVERRIDES"].contains("winmm=n,b"));
     }
 
     #[test]

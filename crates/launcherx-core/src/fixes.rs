@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 
 const MAX_FILES: usize = 4000;
 const MAX_DEPTH: usize = 2;
+/// MIT-licensed fallback used by Photon Launcher online-fix releases when the
+/// game itself does not ship `Newtonsoft.Json.dll` in a findable folder.
+const NEWTONSOFT_FALLBACK: &[u8] =
+    include_bytes!("../../../third_party/newtonsoft-json/Newtonsoft.Json.dll");
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OnlineFixInfo {
@@ -32,6 +36,9 @@ pub struct OnlineFixInfo {
     pub fix_dir: Option<PathBuf>,
     /// The ini file holding RealAppId/FakeAppId, if any.
     pub ini_path: Option<PathBuf>,
+    /// Executable of a Photon Launcher online-fix (`OnlineFix.json` or
+    /// `launch_data.of*` next to `Launcher.exe`), needed to select a server.
+    pub photon_launcher: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +108,10 @@ pub fn detect(exe_dir: &Path, game_root: Option<&Path>) -> OnlineFixInfo {
 
     let (app_id, fake_app_id, ini_path) = parse_app_ids(&files, exe_dir);
     let overrides = build_overrides(dlls.iter().map(String::as_str));
+    let photon_launcher = files
+        .iter()
+        .find(|file| is_photon_launcher(&file.path))
+        .map(|file| file.path.clone());
 
     OnlineFixInfo {
         detected,
@@ -111,7 +122,113 @@ pub fn detect(exe_dir: &Path, game_root: Option<&Path>) -> OnlineFixInfo {
         markers,
         fix_dir,
         ini_path,
+        photon_launcher,
     }
+}
+
+/// True for an online-fix Photon Launcher (`Launcher.exe` next to
+/// `OnlineFix.json` or `launch_data.of*`). These launches need
+/// `Newtonsoft.Json.dll` beside the executable to resolve before the
+/// launcher's embedded assembly resolver runs under Wine-Mono.
+pub fn is_photon_launcher(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !name.eq_ignore_ascii_case("launcher.exe") {
+        return false;
+    }
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        name == "onlinefix.json" || name.starts_with("launch_data.of")
+    })
+}
+
+fn find_file_named(
+    dir: &Path,
+    lowercase_name: &str,
+    depth: usize,
+    budget: &mut usize,
+) -> Option<PathBuf> {
+    if depth > 4 || *budget == 0 {
+        return None;
+    }
+    let mut dirs = Vec::new();
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_file() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(lowercase_name)
+            {
+                return Some(entry.path());
+            }
+        } else if file_type.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if !name.starts_with('.') && !crate::executables::is_junk_dir(&name) {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    for dir in dirs {
+        if let Some(found) = find_file_named(&dir, lowercase_name, depth + 1, budget) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Ensures a Photon Launcher release can start under Wine-Mono by placing
+/// `Newtonsoft.Json.dll` next to `Launcher.exe`. The game's own managed copy is
+/// preferred; the bundled MIT fallback covers releases that do not ship one.
+/// Returns true when the DLL was written.
+pub fn ensure_photon_launcher_runtime(info: &OnlineFixInfo) -> Result<bool, String> {
+    let Some(launcher) = &info.photon_launcher else {
+        return Ok(false);
+    };
+    let Some(dir) = launcher.parent() else {
+        return Ok(false);
+    };
+    let target = dir.join("Newtonsoft.Json.dll");
+    if target.is_file() {
+        return Ok(false);
+    }
+    let mut budget = 4000;
+    let bytes = match find_file_named(dir, "newtonsoft.json.dll", 0, &mut budget) {
+        Some(source) => fs::read(&source)
+            .map_err(|error| format!("could not read {}: {error}", source.display()))?,
+        None => NEWTONSOFT_FALLBACK.to_vec(),
+    };
+    crate::fsutil::write_atomic(&target, &bytes, false)
+        .map_err(|error| format!("could not write {}: {error}", target.display()))?;
+    tracing::info!(
+        "installed Newtonsoft.Json.dll for Photon Launcher in {}",
+        dir.display()
+    );
+    Ok(true)
 }
 
 /// Convenience helper for launch time: only the override fragment is needed.
@@ -479,6 +596,41 @@ mod tests {
         assert_eq!(
             merge_overrides("winmm=n,b;foo=n", "foo=n,b;bar=n"),
             "bar=n;foo=n,b;winmm=n,b"
+        );
+    }
+
+    #[test]
+    fn detects_and_prepares_photon_launcher_online_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Crime Simulator");
+        let managed = root.join("Crime Simulator_Data/Managed");
+        fs::create_dir_all(&managed).unwrap();
+        let launcher = root.join("Launcher.exe");
+        fs::write(&launcher, b"launcher").unwrap();
+        fs::write(root.join("OnlineFix.json"), br#"{"exe":"Game.exe"}"#).unwrap();
+        fs::write(managed.join("Newtonsoft.Json.dll"), b"nested-newtonsoft").unwrap();
+        let info = detect(&root, Some(&root));
+        assert!(info.detected);
+        assert_eq!(info.photon_launcher.as_ref(), Some(&launcher));
+
+        // The nested managed copy is found and copied beside Launcher.exe.
+        assert!(ensure_photon_launcher_runtime(&info).unwrap());
+        assert_eq!(
+            fs::read(root.join("Newtonsoft.Json.dll")).unwrap(),
+            b"nested-newtonsoft"
+        );
+        // Subsequent launches are a no-op.
+        assert!(!ensure_photon_launcher_runtime(&info).unwrap());
+
+        // Without a game-local copy the bundled MIT fallback is used.
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("Launcher.exe"), b"launcher").unwrap();
+        fs::write(other.path().join("launch_data.of1"), b"").unwrap();
+        let info = detect(other.path(), Some(other.path()));
+        assert!(ensure_photon_launcher_runtime(&info).unwrap());
+        assert_eq!(
+            fs::read(other.path().join("Newtonsoft.Json.dll")).unwrap(),
+            NEWTONSOFT_FALLBACK
         );
     }
 }

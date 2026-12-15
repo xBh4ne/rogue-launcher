@@ -33,6 +33,8 @@ install -Dm755 third_party/winetricks/winetricks \
   "$appdir/usr/share/rogue-launcher/winetricks"
 install -Dm644 third_party/winetricks/COPYING \
   "$appdir/usr/share/rogue-launcher/winetricks-COPYING"
+install -Dm644 third_party/newtonsoft-json/LICENSE.md \
+  "$appdir/usr/share/rogue-launcher/newtonsoft-json-LICENSE.md"
 for font in assets/fonts/GoogleSans-*.ttf; do
   install -Dm644 "$font" \
     "$appdir/usr/share/rogue-launcher/fonts/$(basename "$font")"
