@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.1.5-brightgreen?style=flat-square" alt="Download 1.1.5"></a>
+  <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/badge/Download-1.1.6-brightgreen?style=flat-square" alt="Download 1.1.6"></a>
   <a href="https://github.com/xBh4ne/rogue-launcher/releases/latest"><img src="https://img.shields.io/github/v/release/xBh4ne/rogue-launcher?style=flat-square&amp;label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-2b2b2b?style=flat-square" alt="Platform">
@@ -225,11 +225,11 @@ A development package, `rogue-launcher-git`, builds the current `master`
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.1.5-x86_64.AppImage`).
+(`RogueLauncher-1.1.6-x86_64.AppImage`).
 
 ```sh
-chmod +x RogueLauncher-1.1.5-x86_64.AppImage
-./RogueLauncher-1.1.5-x86_64.AppImage
+chmod +x RogueLauncher-1.1.6-x86_64.AppImage
+./RogueLauncher-1.1.6-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -238,7 +238,7 @@ libraries and the install command for Arch, Debian/Ubuntu and Fedora. Without
 FUSE use:
 
 ```sh
-./RogueLauncher-1.1.5-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.1.6-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
@@ -330,7 +330,8 @@ Photon Launcher online-fix releases (`OnlineFix.json` or `launch_data.of*`
 beside `Launcher.exe`) are detected automatically: the launcher starts
 `Launcher.exe` (even if the inner game exe was selected), and copies
 `Newtonsoft.Json.dll` next to it when missing — using the game's own managed
-copy or the bundled MIT fallback — so Wine-Mono can start the launcher.
+copy or the bundled MIT fallback — so Wine-Mono can start the launcher. Pick
+the game's server in that window and click Connect to start the game.
 
 `PROTON_USE_WINED3D` and `PROTON_ENABLE_WAYLAND` are deliberately left unset:
 Proton treats any non-empty string (including `"false"`) as enabled, which
