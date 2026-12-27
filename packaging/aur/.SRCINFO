@@ -1,6 +1,6 @@
 pkgbase = rogue-launcher
 	pkgdesc = A minimal Linux game launcher for Steam, Epic and DRM-free games
-	pkgver = 1.1.6
+	pkgver = 1.1.7
 	pkgrel = 1
 	url = https://github.com/xBh4ne/rogue-launcher
 	arch = x86_64
@@ -17,7 +17,7 @@ pkgbase = rogue-launcher
 	optdepends = icoextract: extract icons from Windows executables
 	conflicts = rogue-launcher-git
 	options = !lto
-	source = rogue-launcher-1.1.6.tar.gz::https://codeload.github.com/xBh4ne/rogue-launcher/tar.gz/373d97bc1f9b249201c96cf674d44e50da53f453
-	sha256sums = c3e8c6d896ca5af0e0a019d44131d839cd50388b110a8b6936fc86a9badcf59b
+	source = rogue-launcher-1.1.7.tar.gz::https://codeload.github.com/xBh4ne/rogue-launcher/tar.gz/d298e0529e062b53c7950a9d2b12b35ad1e19b58
+	sha256sums = 0d54ee53736c2e5472ff1924553a17275b4a88948ea6471062f782de9742caf8
 
 pkgname = rogue-launcher
