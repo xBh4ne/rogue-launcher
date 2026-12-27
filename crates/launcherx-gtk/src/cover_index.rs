@@ -57,6 +57,19 @@ impl CoverIndex {
         self.animated_paths.remove(&slug);
     }
 
+    /// Forgets one stored cover kind without touching the other.
+    pub(crate) fn remove_kind(&mut self, game_id: &str, kind: launcherx_core::sgdb::GridType) {
+        let slug = util::slugify(game_id);
+        match kind {
+            launcherx_core::sgdb::GridType::Static => {
+                self.static_paths.remove(&slug);
+            }
+            launcherx_core::sgdb::GridType::Animated => {
+                self.animated_paths.remove(&slug);
+            }
+        }
+    }
+
     pub(crate) fn resolve(&self, game: &Game, animated: bool) -> Option<PathBuf> {
         let slug = util::slugify(&game.id);
         let (wanted, other) = if animated {
@@ -133,5 +146,25 @@ mod tests {
         std::fs::remove_file(&animated_path).unwrap();
         let index = CoverIndex::scan(root.path());
         assert_eq!(cover_path_for(&index, &game, true), Some(static_path));
+    }
+
+    #[test]
+    fn removing_one_kind_keeps_the_other_resolvable() {
+        let root = tempfile::tempdir().unwrap();
+        let static_path = root.path().join("steam-1-static.jpg");
+        let animated_path = root.path().join("steam-1-animated.webp");
+        std::fs::write(&static_path, b"static").unwrap();
+        std::fs::write(&animated_path, b"animated").unwrap();
+
+        let game = Game::new("steam:1", "Game", Source::Steam, LaunchMode::Steam);
+        let mut index = CoverIndex::scan(root.path());
+        index.remove_kind("steam:1", launcherx_core::sgdb::GridType::Animated);
+        assert_eq!(
+            cover_path_for(&index, &game, true),
+            Some(static_path.clone())
+        );
+
+        index.remove_kind("steam:1", launcherx_core::sgdb::GridType::Static);
+        assert_eq!(cover_path_for(&index, &game, false), None);
     }
 }

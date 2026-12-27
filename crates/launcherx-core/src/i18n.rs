@@ -1119,8 +1119,10 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
             It => "Copertine animate",
         },
         "animated_covers_sub" => match lang {
-            En => "Default for the desktop grid; each game can override it",
-            It => "Predefinito per la griglia desktop; ogni gioco può sostituirlo",
+            En => "Show animated covers in the desktop grid; both kinds are downloaded",
+            It => {
+                "Mostra le copertine animate nella griglia desktop; entrambi i tipi vengono scaricati"
+            }
         },
         "sgdb_key" => match lang {
             En => "SteamGridDB API key (local only)",

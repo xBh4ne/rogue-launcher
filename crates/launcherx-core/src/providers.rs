@@ -478,12 +478,34 @@ pub fn fetch_for_grid(
     cfg: &ProviderConfig,
     grid_kind: GridType,
 ) -> Result<CoverCandidate, ProviderError> {
+    fetch_for_grid_with_fallback(kind, game, cfg, grid_kind, true)
+}
+
+/// Like [`fetch_for_grid`], but never substitutes a static SteamGridDB grid
+/// when no grid of the requested kind exists. Used to ask specifically whether
+/// a game has an animated cover.
+pub fn fetch_exact_for_grid(
+    kind: ProviderKind,
+    game: &Game,
+    cfg: &ProviderConfig,
+    grid_kind: GridType,
+) -> Result<CoverCandidate, ProviderError> {
+    fetch_for_grid_with_fallback(kind, game, cfg, grid_kind, false)
+}
+
+fn fetch_for_grid_with_fallback(
+    kind: ProviderKind,
+    game: &Game,
+    cfg: &ProviderConfig,
+    grid_kind: GridType,
+    static_fallback: bool,
+) -> Result<CoverCandidate, ProviderError> {
     if !cfg.has_credentials() {
         return Err(ProviderError::NotConfigured(kind));
     }
     let started = Instant::now();
     let result = match kind {
-        ProviderKind::SteamGridDb => fetch_sgdb(game, cfg, grid_kind),
+        ProviderKind::SteamGridDb => fetch_sgdb(game, cfg, grid_kind, static_fallback),
         ProviderKind::Igdb => fetch_igdb(game, cfg),
         ProviderKind::Rawg => fetch_rawg(game, cfg),
         ProviderKind::LaunchBox => fetch_launchbox(game),
@@ -548,14 +570,20 @@ fn sgdb_candidate(title: String, grid: Grid, kind: GridType) -> CoverCandidate {
     }
 }
 
-/// Grids for a known Steam app id, including the animated -> static fallback.
+/// Grids for a known Steam app id, including the animated -> static fallback
+/// unless an exact kind was requested.
 fn sgdb_grids_by_steam(
     client: &SgdbClient,
     app_id: &str,
     grid_kind: GridType,
+    static_fallback: bool,
 ) -> Result<Option<(Grid, GridType)>, SgdbError> {
     let grids = client.grids_for_steam(app_id, grid_kind)?;
-    let resolved = resolved_grid_kind(grid_kind, grids.is_empty());
+    let resolved = if static_fallback {
+        resolved_grid_kind(grid_kind, grids.is_empty())
+    } else {
+        grid_kind
+    };
     let (grids, grid_kind) = if resolved != grid_kind {
         (client.grids_for_steam(app_id, resolved)?, resolved)
     } else {
@@ -568,6 +596,7 @@ fn fetch_sgdb(
     game: &Game,
     cfg: &ProviderConfig,
     grid_kind: GridType,
+    static_fallback: bool,
 ) -> Result<CoverCandidate, ProviderError> {
     let client = SgdbClient::new(cfg.api_key.trim());
     // Direct Steam lookup skips the title search request (one fewer round
@@ -575,7 +604,7 @@ fn fetch_sgdb(
     // games that know their real app id. Fall back to the title search when
     // SteamGridDB has no entry under that app id.
     if let Some(app_id) = steam_known_app_id(game) {
-        match sgdb_grids_by_steam(&client, &app_id, grid_kind) {
+        match sgdb_grids_by_steam(&client, &app_id, grid_kind, static_fallback) {
             Ok(Some((grid, kind))) => {
                 tracing::debug!(
                     "SteamGridDB: steam app_id={} game={:?} grid={} kind={}",
@@ -610,7 +639,11 @@ fn fetch_sgdb(
             continue;
         };
         let grids = client.grids(best.id, grid_kind).map_err(map_sgdb)?;
-        let resolved = resolved_grid_kind(grid_kind, grids.is_empty());
+        let resolved = if static_fallback {
+            resolved_grid_kind(grid_kind, grids.is_empty())
+        } else {
+            grid_kind
+        };
         let (grids, grid_kind) = if resolved != grid_kind {
             (client.grids(best.id, resolved).map_err(map_sgdb)?, resolved)
         } else {
@@ -624,6 +657,8 @@ fn fetch_sgdb(
             grid_kind.api_value()
         );
         let Some(grid) = pick_grid(&grids) else {
+            // With `static_fallback` false an exact animated lookup simply has
+            // no cover instead of switching to static grids.
             last_missing = ProviderError::NoCover;
             continue;
         };
@@ -1968,6 +2003,32 @@ pub fn fetch_with_fallback_for_grid(
     fallback: bool,
     cancel: &AtomicBool,
     grid_kind: GridType,
+    observer: impl FnMut(ProviderEvent),
+) -> CoverSearchResult {
+    fetch_with_fallback_impl(game, configs, fallback, cancel, grid_kind, false, observer)
+}
+
+/// Like [`fetch_with_fallback_for_grid`], but requests exactly `grid_kind`
+/// without the animated-to-static fallback. Used to fetch an animated cover
+/// alongside the static one.
+pub fn fetch_with_fallback_exact_for_grid(
+    game: &Game,
+    configs: &[ProviderConfig],
+    fallback: bool,
+    cancel: &AtomicBool,
+    grid_kind: GridType,
+    observer: impl FnMut(ProviderEvent),
+) -> CoverSearchResult {
+    fetch_with_fallback_impl(game, configs, fallback, cancel, grid_kind, true, observer)
+}
+
+fn fetch_with_fallback_impl(
+    game: &Game,
+    configs: &[ProviderConfig],
+    fallback: bool,
+    cancel: &AtomicBool,
+    grid_kind: GridType,
+    exact: bool,
     mut observer: impl FnMut(ProviderEvent),
 ) -> CoverSearchResult {
     let mut result = CoverSearchResult::default();
@@ -1987,7 +2048,11 @@ pub fn fetch_with_fallback_for_grid(
         }
         observer(ProviderEvent::Started(cfg.kind));
         let started = Instant::now();
-        let fetched = fetch_for_grid(cfg.kind, game, cfg, grid_kind);
+        let fetched = if exact {
+            fetch_exact_for_grid(cfg.kind, game, cfg, grid_kind)
+        } else {
+            fetch_for_grid(cfg.kind, game, cfg, grid_kind)
+        };
         let elapsed_ms = started.elapsed().as_millis();
         let attempt = match &fetched {
             Ok(_) => ProviderAttempt {
@@ -2143,6 +2208,127 @@ pub fn download_candidate(
 mod tests {
     use super::*;
     use crate::model::Source;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    static SGDB_API_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvVarRestore {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarRestore {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: tests touching LAUNCHERX_SGDB_API hold SGDB_API_LOCK and
+            // restore the previous value on drop.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarRestore {
+        fn drop(&mut self) {
+            // SAFETY: see EnvVarRestore::set.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(self.key, value),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    struct MockSgdb {
+        base: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockSgdb {
+        fn start(respond: impl Fn(&str) -> String + Send + 'static) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let log = requests.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = stop.clone();
+            let thread = std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                while !stop_thread.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let mut buffer = [0u8; 4096];
+                            let read = stream.read(&mut buffer).unwrap_or(0);
+                            let request = String::from_utf8_lossy(&buffer[..read]);
+                            let path = request
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("")
+                                .to_string();
+                            log.lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .push(path.clone());
+                            let body = respond(&path);
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base: format!("http://{address}"),
+                requests,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        }
+    }
+
+    impl Drop for MockSgdb {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn sgdb_test_config() -> ProviderConfig {
+        let mut cfg = ProviderConfig::new(ProviderKind::SteamGridDb);
+        cfg.api_key = "test-key".into();
+        cfg
+    }
+
+    fn steam_test_game() -> Game {
+        let mut game = Game::new(
+            "steam:570",
+            "Dota 2",
+            Source::Steam,
+            crate::model::LaunchMode::Steam,
+        );
+        game.app_id = Some("570".into());
+        game
+    }
 
     #[test]
     fn animated_requests_fall_back_to_static_only_when_empty() {
@@ -2155,6 +2341,81 @@ mod tests {
             GridType::Static
         );
         assert_eq!(resolved_grid_kind(GridType::Static, true), GridType::Static);
+    }
+
+    #[test]
+    fn exact_animated_lookup_never_falls_back_to_static() {
+        let _lock = SGDB_API_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let server = MockSgdb::start(|path| {
+            if path.contains("types=animated") || path.contains("/search/") {
+                r#"{"success":true,"data":[]}"#.to_string()
+            } else {
+                r#"{"success":true,"data":[{"id":2,"url":"https://cdn.example/static.png","width":600,"height":900}]}"#.to_string()
+            }
+        });
+        let _env = EnvVarRestore::set("LAUNCHERX_SGDB_API", &server.base);
+        let game = steam_test_game();
+        let cfg = sgdb_test_config();
+
+        let exact =
+            fetch_exact_for_grid(ProviderKind::SteamGridDb, &game, &cfg, GridType::Animated);
+        assert!(matches!(
+            exact,
+            Err(ProviderError::NotFound | ProviderError::NoCover)
+        ));
+        let exact_requests = server.requests();
+        assert!(
+            exact_requests
+                .iter()
+                .any(|path| path.contains("types=animated"))
+        );
+        assert!(
+            exact_requests
+                .iter()
+                .all(|path| !path.contains("types=static"))
+        );
+
+        let fallback =
+            fetch_for_grid(ProviderKind::SteamGridDb, &game, &cfg, GridType::Animated).unwrap();
+        assert_eq!(fallback.kind, GridType::Static);
+        assert_eq!(fallback.url, "https://cdn.example/static.png");
+        let requests = server.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|path| path.contains("types=static"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn exact_animated_lookup_returns_animated_candidate() {
+        let _lock = SGDB_API_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let server = MockSgdb::start(|path| {
+            assert!(
+                path.contains("types=animated"),
+                "unexpected SGDB request: {path}"
+            );
+            r#"{"success":true,"data":[{"id":1,"url":"https://cdn.example/animated.webp","width":600,"height":900}]}"#.to_string()
+        });
+        let _env = EnvVarRestore::set("LAUNCHERX_SGDB_API", &server.base);
+        let game = steam_test_game();
+        let cfg = sgdb_test_config();
+
+        let candidate =
+            fetch_exact_for_grid(ProviderKind::SteamGridDb, &game, &cfg, GridType::Animated)
+                .unwrap();
+        assert_eq!(candidate.kind, GridType::Animated);
+        assert_eq!(candidate.url, "https://cdn.example/animated.webp");
+        assert_eq!(
+            server.requests(),
+            vec!["/api/v2/grids/steam/570?types=animated".to_string()]
+        );
     }
 
     #[test]

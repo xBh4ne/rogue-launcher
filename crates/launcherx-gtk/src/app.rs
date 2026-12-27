@@ -27,6 +27,7 @@ use launcherx_core::model::{Game, LaunchMode, Source, meta};
 use launcherx_core::paths::AppDirs;
 use launcherx_core::proton::{self, ProtonInstallation};
 use launcherx_core::settings::{self, CoverSize, CoverType, Settings};
+use launcherx_core::sgdb::GridType;
 use launcherx_core::util::{self, ProcessRoot};
 use launcherx_core::winetricks;
 
@@ -2745,13 +2746,9 @@ impl Ui {
             }
             return;
         }
-        let (dirs, configs, grid) = {
+        let (dirs, configs) = {
             let state = self.state.borrow();
-            (
-                state.dirs.clone(),
-                state.settings.providers.clone(),
-                state.settings.cover_type.grid_type(),
-            )
+            (state.dirs.clone(), state.settings.providers.clone())
         };
         let now = util::now_unix();
         let mut seen = std::collections::HashSet::new();
@@ -2797,14 +2794,7 @@ impl Ui {
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            run_cover_update(
-                games,
-                dirs,
-                configs,
-                CoverOptions { grid, prune },
-                cancel,
-                tx,
-            );
+            run_cover_update(games, dirs, configs, CoverOptions { prune }, cancel, tx);
         });
     }
 
@@ -3391,35 +3381,81 @@ impl Ui {
             }
             Job::Cover {
                 game_id,
+                kind,
                 path,
                 error,
             } => {
-                let row_subtitle = if let Some(path) = path.as_ref() {
-                    Some(path.display().to_string())
-                } else {
-                    error.as_ref().map(|error| match self.lang() {
-                        Lang::It => format!("Errore copertina: {error}"),
-                        Lang::En => format!("Cover error: {error}"),
-                    })
-                };
+                let lang = self.lang();
                 let removed = path.is_none() && error.is_none();
                 let mut state = self.state.borrow_mut();
                 let mut updated = false;
+                let mut row_subtitle = error.as_ref().map(|error| match lang {
+                    Lang::It => format!("Errore copertina: {error}"),
+                    Lang::En => format!("Cover error: {error}"),
+                });
                 if let Some(path) = path {
                     self.cover_index.borrow_mut().insert(&path);
                     if let Some(game) = state.library.game_mut(&game_id) {
-                        game.cover = Some(path);
-                        updated = true;
+                        let next = cover_library_path(
+                            game.cover.as_deref(),
+                            kind.unwrap_or(GridType::Static),
+                            &path,
+                        );
+                        if game.cover.as_deref() != Some(next.as_path()) {
+                            game.cover = Some(next);
+                            updated = true;
+                        }
+                        row_subtitle = Some(
+                            game.cover
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_else(|| i18n::tr(lang, "none").to_string()),
+                        );
                     }
                 } else if removed {
-                    // A full refresh found nothing: forget the cached file so
-                    // every view falls back to the placeholder.
-                    self.cover_index.borrow_mut().remove(&game_id);
-                    if let Some(game) = state.library.game_mut(&game_id) {
-                        game.cover = None;
-                        updated = true;
+                    {
+                        let mut index = self.cover_index.borrow_mut();
+                        if let Some(kind) = kind {
+                            index.remove_kind(&game_id, kind);
+                        } else {
+                            index.remove(&game_id);
+                        }
                     }
-                    tracing::info!("cover removed for {game_id}: no source found it");
+                    if let Some(game) = state.library.game_mut(&game_id) {
+                        if let Some(kind) = kind {
+                            // Point the library at the remaining kind instead
+                            // of forgetting a cover that still exists.
+                            let removed_current =
+                                game.cover.as_ref().is_none_or(|path| !path.is_file())
+                                    || game.cover.as_deref().and_then(cover_path_kind)
+                                        == Some(kind);
+                            if removed_current {
+                                let remaining_animated = kind == GridType::Static;
+                                let remaining =
+                                    self.cover_index.borrow().resolve(game, remaining_animated);
+                                if game.cover != remaining {
+                                    game.cover = remaining;
+                                    updated = true;
+                                }
+                            }
+                        } else if game.cover.take().is_some() {
+                            updated = true;
+                        }
+                        row_subtitle = Some(
+                            game.cover
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_else(|| i18n::tr(lang, "none").to_string()),
+                        );
+                    }
+                    if let Some(kind) = kind {
+                        tracing::info!(
+                            "{} cover removed for {game_id}: no source found it",
+                            kind.api_value()
+                        );
+                    } else {
+                        tracing::info!("cover removed for {game_id}: no source found it");
+                    }
                 }
                 if updated {
                     let _ = state.library.save();
@@ -4012,6 +4048,31 @@ struct CoverTally {
     errors: usize,
 }
 
+/// Picks the library's `cover` path after an automatic download. The static
+/// cover stays canonical whenever both kinds exist, regardless of which
+/// download finished first.
+fn cover_library_path(current: Option<&Path>, incoming_kind: GridType, incoming: &Path) -> PathBuf {
+    if incoming_kind == GridType::Animated
+        && let Some(current) = current
+        && current.is_file()
+        && cover_path_kind(current) == Some(GridType::Static)
+    {
+        return current.to_path_buf();
+    }
+    incoming.to_path_buf()
+}
+
+fn cover_path_kind(path: &Path) -> Option<GridType> {
+    let name = path.file_name()?.to_str()?;
+    if name.contains("-static.") {
+        Some(GridType::Static)
+    } else if name.contains("-animated.") {
+        Some(GridType::Animated)
+    } else {
+        None
+    }
+}
+
 fn emit_cover_progress(tx: &jobs::Sender, tally: &CoverTally) {
     let _ = tx.send(Job::CoverProgress(CoverProgress {
         done: tally.done,
@@ -4035,7 +4096,6 @@ fn games_added_by<'a>(
 /// from a fill-the-gaps run.
 #[derive(Debug, Clone, Copy)]
 struct CoverOptions {
-    grid: launcherx_core::sgdb::GridType,
     prune: bool,
 }
 
@@ -4059,12 +4119,226 @@ enum CoverGameOutcome {
     Cancelled,
 }
 
+struct FoundCover {
+    provider: Option<launcherx_core::providers::ProviderKind>,
+    provider_label: String,
+    url: String,
+    resource_id: String,
+    path: PathBuf,
+    kind: launcherx_core::sgdb::GridType,
+}
+
+enum CoverFetchOutcome {
+    Found(FoundCover),
+    Missing {
+        /// A real failure (network, credentials, download), not a plain miss.
+        error: bool,
+        message: Option<String>,
+    },
+    Skipped,
+    Cancelled,
+}
+
+/// Fetches the static cover from the configured provider chain. Epic catalog
+/// art is the last direct fallback.
+#[allow(clippy::too_many_arguments)]
+fn fetch_static_cover(
+    game: &Game,
+    search_game: &Game,
+    configs: &[launcherx_core::providers::ProviderConfig],
+    dirs: &AppDirs,
+    providers_ready: bool,
+    prune: bool,
+    cancel: &AtomicBool,
+    is_manual: &dyn Fn() -> bool,
+) -> CoverFetchOutcome {
+    use launcherx_core::providers;
+    use launcherx_core::sgdb::GridType;
+
+    if cancel.load(Ordering::Relaxed) {
+        return CoverFetchOutcome::Cancelled;
+    }
+    let result = providers::fetch_with_fallback_for_grid(
+        search_game,
+        configs,
+        // Providers are always tried in order: a missing cover in the first
+        // source must never stop the next one.
+        true,
+        cancel,
+        GridType::Static,
+        |_| {},
+    );
+    // Stop before starting another download: cancellation must not launch
+    // new work just because the previous request had already completed.
+    if cancel.load(Ordering::Relaxed) {
+        return CoverFetchOutcome::Cancelled;
+    }
+    if let Some(candidate) = result.candidate.as_ref() {
+        if is_manual() {
+            return CoverFetchOutcome::Skipped;
+        }
+        return match providers::download_candidate(candidate, game, dirs) {
+            Ok(path) => CoverFetchOutcome::Found(FoundCover {
+                provider: Some(candidate.provider),
+                provider_label: candidate.provider.label().to_string(),
+                url: candidate.url.clone(),
+                resource_id: candidate.resource_id.clone(),
+                path,
+                kind: GridType::Static,
+            }),
+            Err(error) => {
+                tracing::warn!(
+                    "cover download failed game={:?} provider={} reason={}",
+                    game.name,
+                    candidate.provider,
+                    error
+                );
+                CoverFetchOutcome::Missing {
+                    error: true,
+                    message: Some(error.to_string()),
+                }
+            }
+        };
+    }
+    if let Some(url) = game.cover_url.as_ref() {
+        if is_manual() {
+            return CoverFetchOutcome::Skipped;
+        }
+        // Epic catalog art is a direct URL and does not belong to a provider;
+        // it is the last automatic fallback.
+        return match covers::download_url(url, game, dirs) {
+            Ok(path) => CoverFetchOutcome::Found(FoundCover {
+                provider: None,
+                provider_label: "Epic Games".to_string(),
+                url: url.clone(),
+                resource_id: String::new(),
+                path,
+                kind: GridType::Static,
+            }),
+            Err(error) => {
+                tracing::warn!(
+                    "catalog cover download failed game={:?} reason={}",
+                    game.name,
+                    error
+                );
+                CoverFetchOutcome::Missing {
+                    error: true,
+                    message: Some(error.to_string()),
+                }
+            }
+        };
+    }
+    if !providers_ready && !prune {
+        // No enabled provider has credentials: this is a configuration
+        // error, not a "no cover exists" result. A full refresh still clears
+        // the cover, because nothing is left that could supply it.
+        return CoverFetchOutcome::Missing {
+            error: true,
+            message: None,
+        };
+    }
+    if result.has_errors() {
+        // Do not turn a failed request into a quiet "not found".
+        return CoverFetchOutcome::Missing {
+            error: true,
+            message: None,
+        };
+    }
+    CoverFetchOutcome::Missing {
+        error: false,
+        message: None,
+    }
+}
+
+/// Fetches an animated cover from SteamGridDB only. Other providers cannot
+/// supply animations, and an exact lookup avoids mistaking a static fallback
+/// for an animated grid.
+fn fetch_animated_cover(
+    game: &Game,
+    search_game: &Game,
+    configs: &[launcherx_core::providers::ProviderConfig],
+    dirs: &AppDirs,
+    cancel: &AtomicBool,
+    is_manual: &dyn Fn() -> bool,
+) -> CoverFetchOutcome {
+    use launcherx_core::providers::{self, ProviderConfig, ProviderKind};
+    use launcherx_core::sgdb::GridType;
+
+    if cancel.load(Ordering::Relaxed) {
+        return CoverFetchOutcome::Cancelled;
+    }
+    let sgdb_configs: Vec<ProviderConfig> = configs
+        .iter()
+        .filter(|config| config.kind == ProviderKind::SteamGridDb)
+        .cloned()
+        .collect();
+    if sgdb_configs.is_empty() {
+        return CoverFetchOutcome::Missing {
+            error: false,
+            message: None,
+        };
+    }
+    let result = providers::fetch_with_fallback_exact_for_grid(
+        search_game,
+        &sgdb_configs,
+        true,
+        cancel,
+        GridType::Animated,
+        |_| {},
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return CoverFetchOutcome::Cancelled;
+    }
+    if let Some(candidate) = result.candidate.as_ref() {
+        if candidate.kind != GridType::Animated {
+            return CoverFetchOutcome::Missing {
+                error: false,
+                message: None,
+            };
+        }
+        if is_manual() {
+            return CoverFetchOutcome::Skipped;
+        }
+        return match providers::download_candidate(candidate, game, dirs) {
+            Ok(path) => CoverFetchOutcome::Found(FoundCover {
+                provider: Some(candidate.provider),
+                provider_label: candidate.provider.label().to_string(),
+                url: candidate.url.clone(),
+                resource_id: candidate.resource_id.clone(),
+                path,
+                kind: GridType::Animated,
+            }),
+            Err(error) => {
+                tracing::warn!(
+                    "animated cover download failed game={:?} provider={} reason={}",
+                    game.name,
+                    candidate.provider,
+                    error
+                );
+                CoverFetchOutcome::Missing {
+                    error: true,
+                    message: Some(error.to_string()),
+                }
+            }
+        };
+    }
+    if result.has_errors() {
+        return CoverFetchOutcome::Missing {
+            error: true,
+            message: None,
+        };
+    }
+    CoverFetchOutcome::Missing {
+        error: false,
+        message: None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_cover_game(
     game: &Game,
     configs: &[launcherx_core::providers::ProviderConfig],
     dirs: &AppDirs,
-    grid: launcherx_core::sgdb::GridType,
     prune: bool,
     providers_ready: bool,
     cancel: &AtomicBool,
@@ -4073,6 +4347,7 @@ fn process_cover_game(
 ) -> CoverGameOutcome {
     use launcherx_core::cover_sources::{CoverOutcome, CoverSources};
     use launcherx_core::providers;
+    use launcherx_core::sgdb::GridType;
 
     let is_manual = |sources: &Mutex<CoverSources>| {
         let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -4084,6 +4359,14 @@ fn process_cover_game(
         guard.reload_if_changed();
         guard.record_missing(&game.id, outcome);
     };
+    let send_found = |found: &FoundCover| {
+        let _ = tx.send(Job::Cover {
+            game_id: game.id.clone(),
+            kind: Some(found.kind),
+            path: Some(found.path.clone()),
+            error: None,
+        });
+    };
 
     if is_manual(sources) {
         return CoverGameOutcome::Skipped;
@@ -4092,116 +4375,147 @@ fn process_cover_game(
         return CoverGameOutcome::Cancelled;
     }
     let search_game = providers::cover_search_game(game);
-    let result = providers::fetch_with_fallback_for_grid(
+    let is_manual_now = || is_manual(sources);
+
+    let mut static_error = false;
+    let mut static_error_message = None;
+    let mut static_definitive_missing = false;
+    let static_found = match fetch_static_cover(
+        game,
         &search_game,
         configs,
-        // Providers are always tried in order: a missing cover in the
-        // first source must never stop the next one.
-        true,
+        dirs,
+        providers_ready,
+        prune,
         cancel,
-        grid,
-        |_| {},
-    );
-    // Stop before starting another download: cancellation must not launch
-    // new work just because the previous request had already completed.
-    if cancel.load(Ordering::Relaxed) {
-        return CoverGameOutcome::Cancelled;
-    }
+        &is_manual_now,
+    ) {
+        CoverFetchOutcome::Found(found) => Some(found),
+        CoverFetchOutcome::Missing { error, message } => {
+            static_error = error;
+            static_error_message = message;
+            static_definitive_missing = !error;
+            None
+        }
+        CoverFetchOutcome::Skipped => return CoverGameOutcome::Skipped,
+        CoverFetchOutcome::Cancelled => return CoverGameOutcome::Cancelled,
+    };
 
-    if let Some(candidate) = result.candidate.as_ref() {
+    let animated_outcome = if cancel.load(Ordering::Relaxed) {
+        CoverFetchOutcome::Cancelled
+    } else {
+        fetch_animated_cover(game, &search_game, configs, dirs, cancel, &is_manual_now)
+    };
+    let mut animated_error = false;
+    let mut animated_error_message = None;
+    let mut animated_definitive_missing = false;
+    let animated_found = match animated_outcome {
+        CoverFetchOutcome::Found(found) => Some(found),
+        CoverFetchOutcome::Missing { error, message } => {
+            animated_error = error;
+            animated_error_message = message;
+            animated_definitive_missing = !error;
+            None
+        }
+        CoverFetchOutcome::Skipped => {
+            if static_found.is_none() {
+                return CoverGameOutcome::Skipped;
+            }
+            // A manual pick landed mid-run: keep the static result and do not
+            // touch the other slot.
+            None
+        }
+        CoverFetchOutcome::Cancelled => {
+            if static_found.is_none() {
+                return CoverGameOutcome::Cancelled;
+            }
+            // The static cover already arrived; stop here without pruning.
+            None
+        }
+    };
+
+    if static_found.is_some() || animated_found.is_some() {
         if is_manual(sources) {
+            // A manual pick landed mid-run: do not publish either automatic
+            // result over it.
             return CoverGameOutcome::Skipped;
         }
-        match providers::download_candidate(candidate, game, dirs) {
-            Ok(path) => {
-                {
-                    let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
-                    guard.reload_if_changed();
-                    guard.record_found(
-                        &game.id,
-                        candidate.provider,
-                        &candidate.url,
-                        &path,
-                        &candidate.resource_id,
-                    );
-                }
+        if let Some(found) = &static_found {
+            send_found(found);
+        }
+        if let Some(found) = &animated_found {
+            send_found(found);
+        }
+        // Record the static source as the canonical one when available; fall
+        // back to the animated source if that is all we found. A missing
+        // animated cover never overwrites a successful static record.
+        let primary = static_found
+            .as_ref()
+            .filter(|found| found.provider.is_some())
+            .or_else(|| {
+                animated_found
+                    .as_ref()
+                    .filter(|found| found.provider.is_some())
+            });
+        if let Some(found) = primary
+            && let Some(provider) = found.provider
+        {
+            let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+            guard.reload_if_changed();
+            guard.record_found(
+                &game.id,
+                provider,
+                &found.url,
+                &found.path,
+                &found.resource_id,
+            );
+        }
+        if prune {
+            // A full refresh removes stale art from a kind no enabled source
+            // can supply any more, while keeping the successful kind.
+            if static_found.is_some() && animated_definitive_missing {
+                covers::remove_kind(dirs, &game.id, GridType::Animated);
                 let _ = tx.send(Job::Cover {
                     game_id: game.id.clone(),
-                    path: Some(path),
+                    kind: Some(GridType::Animated),
+                    path: None,
                     error: None,
                 });
-                return CoverGameOutcome::Found {
-                    provider: candidate.provider.label().to_string(),
-                };
             }
-            Err(error) => {
-                record_missing(sources, CoverOutcome::Error);
-                tracing::warn!(
-                    "cover download failed game={:?} provider={} reason={}",
-                    game.name,
-                    candidate.provider,
-                    error
-                );
+            if animated_found.is_some() && static_definitive_missing {
+                covers::remove_kind(dirs, &game.id, GridType::Static);
                 let _ = tx.send(Job::Cover {
                     game_id: game.id.clone(),
+                    kind: Some(GridType::Static),
                     path: None,
-                    error: Some(error.to_string()),
-                });
-                return CoverGameOutcome::Missing {
-                    not_found: false,
-                    error: true,
-                };
-            }
-        }
-    }
-
-    if let Some(url) = game.cover_url.as_ref() {
-        // Epic catalog art is a direct URL and does not belong to a provider;
-        // it is the last automatic fallback.
-        match covers::download_url(url, game, dirs) {
-            Ok(path) => {
-                let _ = tx.send(Job::Cover {
-                    game_id: game.id.clone(),
-                    path: Some(path),
                     error: None,
                 });
-                return CoverGameOutcome::Found {
-                    provider: "Epic Games".to_string(),
-                };
-            }
-            Err(error) => {
-                record_missing(sources, CoverOutcome::Error);
-                tracing::warn!(
-                    "catalog cover download failed game={:?} reason={}",
-                    game.name,
-                    error
-                );
-                let _ = tx.send(Job::Cover {
-                    game_id: game.id.clone(),
-                    path: None,
-                    error: Some(error.to_string()),
-                });
-                return CoverGameOutcome::Missing {
-                    not_found: false,
-                    error: true,
-                };
             }
         }
+        let provider = static_found
+            .as_ref()
+            .or(animated_found.as_ref())
+            .map(|found| found.provider_label.clone())
+            .unwrap_or_default();
+        return CoverGameOutcome::Found { provider };
     }
 
-    if !providers_ready && !prune {
-        // No enabled provider has credentials: this is a configuration
-        // error, not a "no cover exists" result. A full refresh still clears
-        // the cover, because nothing is left that could supply it.
-        record_missing(sources, CoverOutcome::Error);
-        return CoverGameOutcome::Missing {
-            not_found: false,
-            error: true,
-        };
+    if is_manual(sources) {
+        // A manual pick landed mid-run: never cache or prune over it.
+        return CoverGameOutcome::Skipped;
     }
-    if result.has_errors() {
-        // Do not turn a failed request into a quiet "not found".
+    if static_error || animated_error {
+        // Any real failure keeps existing artwork; errors are not cached as
+        // "not found" and a download error is still reported to the UI.
         record_missing(sources, CoverOutcome::Error);
+        if let Some(message) = static_error_message.or(animated_error_message) {
+            let _ = tx.send(Job::Cover {
+                game_id: game.id.clone(),
+                kind: None,
+                path: None,
+                error: Some(message),
+            });
+        }
         return CoverGameOutcome::Missing {
             not_found: false,
             error: true,
@@ -4214,6 +4528,7 @@ fn process_cover_game(
         covers::remove_all(dirs, &game.id);
         let _ = tx.send(Job::Cover {
             game_id: game.id.clone(),
+            kind: None,
             path: None,
             error: None,
         });
@@ -4232,7 +4547,7 @@ fn run_cover_update(
     cancel: Arc<AtomicBool>,
     tx: jobs::Sender,
 ) {
-    let CoverOptions { grid, prune } = options;
+    let CoverOptions { prune } = options;
     use launcherx_core::cover_sources::{self, CoverSources};
 
     let started = std::time::Instant::now();
@@ -4310,7 +4625,6 @@ fn run_cover_update(
                         &game,
                         configs,
                         dirs,
-                        grid,
                         prune,
                         providers_ready,
                         cancel,
@@ -4705,5 +5019,28 @@ mod tests {
         let added = games_added_by(&before, after.iter());
         assert_eq!(added.len(), 1);
         assert_eq!(added[0].id, "fresh");
+    }
+
+    #[test]
+    fn static_cover_stays_canonical_when_animated_arrives_later() {
+        let root = tempfile::tempdir().unwrap();
+        let static_path = root.path().join("steam-1-static.jpg");
+        let animated_path = root.path().join("steam-1-animated.webp");
+        fs::write(&static_path, b"static").unwrap();
+        fs::write(&animated_path, b"animated").unwrap();
+
+        // Animated first with no existing cover: it becomes the library path.
+        let after_animated = cover_library_path(None, GridType::Animated, &animated_path);
+        assert_eq!(after_animated, animated_path);
+        // Static arriving afterwards replaces it.
+        let after_static =
+            cover_library_path(Some(&after_animated), GridType::Static, &static_path);
+        assert_eq!(after_static, static_path);
+        // Animated arriving after static must not replace the canonical path.
+        let after_late_animated =
+            cover_library_path(Some(&after_static), GridType::Animated, &animated_path);
+        assert_eq!(after_late_animated, static_path);
+        assert_eq!(cover_path_kind(&after_static), Some(GridType::Static));
+        assert_eq!(cover_path_kind(&animated_path), Some(GridType::Animated));
     }
 }

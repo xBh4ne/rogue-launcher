@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use launcherx_core::artwork::ArtworkPaths;
 use launcherx_core::import::ImportReport;
+use launcherx_core::sgdb::GridType;
 
 use crate::game_session::SessionEvent;
 
@@ -81,9 +82,11 @@ pub enum Job {
     },
     /// An animation worker exited and released its frame budget slot.
     AnimationEnded { token: u64 },
-    /// A cover was downloaded; `None` means the download failed.
+    /// A cover was downloaded or removed; `path` and `error` both `None` with
+    /// a `kind` removes only that cover kind, without one it clears both.
     Cover {
         game_id: String,
+        kind: Option<GridType>,
         path: Option<PathBuf>,
         error: Option<String>,
     },

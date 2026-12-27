@@ -24,7 +24,7 @@ impl CoverType {
         }
     }
 
-    /// Grid type requested from providers during an automatic cover search.
+    /// Grid type matching this display preference.
     pub fn grid_type(self) -> crate::sgdb::GridType {
         match self {
             CoverType::Static => crate::sgdb::GridType::Static,

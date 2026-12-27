@@ -1195,9 +1195,9 @@ impl View {
         {
             let mut state = self.ui.state.borrow_mut();
             if let Some(game) = state.library.game_mut(&self.game_id)
-                && game.cover.as_ref().is_some_and(|path| !path.is_file())
+                && game.cover.as_ref().is_none_or(|path| !path.is_file())
             {
-                game.cover = None;
+                game.cover = other_path.clone();
             }
         }
         self.ui.schedule_save_library();

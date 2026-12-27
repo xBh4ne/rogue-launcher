@@ -163,7 +163,12 @@ accounts, no logins, no game installation/update management.
   `third_party/newtonsoft-json`, included in the binary) so Wine-Mono can
   resolve it before the launcher's embedded resolver runs.
 - Covers: static and animated are stored separately; the UI can switch between
-  them. When animated grids are missing, SteamGridDB falls back to static ones.
+  them. Automatic lookups fetch both kinds for each game: the static cover from
+  the configured provider chain (plus Epic catalog art) and the animated cover
+  from SteamGridDB with an exact animated-grid request that never falls back to
+  static. The global/per-game cover type only chooses which stored kind is
+  displayed, falling back to the other when missing; static stays the canonical
+  `game.cover` whenever both exist.
   Animated WebP, GIF and APNG frames are decoded with the Rust `image` and
   `image-webp` decoders (gdk-pixbuf/libwebp is used for fast WebP frame
   decoding), scaled once to the tile size and sent to the main loop as shared
@@ -294,9 +299,10 @@ accounts, no logins, no game installation/update management.
   side by side and labelled, never as a bare refresh icon: "missing" fetches
   only games without a valid cover, while "re-download all" re-searches every
   game and, for a game where no enabled provider finds anything, deletes the
-  stored static and animated files and clears `game.cover`. That is how a
-  disabled provider leaves the cache; a network error or a failed download
-  must never delete working art, and manual covers are always skipped.
+  stored static and animated files and clears `game.cover`. It also prunes one
+  stale kind while keeping a successful one. That is how a disabled provider
+  leaves the cache; a network error or a failed download must never delete
+  working art, and manual covers are always skipped.
 - Covers come from two configurable providers tried in priority order with
   automatic fallback (SteamGridDB → Steam). These are the only sources exposed
   in Preferences; all provide portrait artwork suitable
@@ -316,9 +322,8 @@ accounts, no logins, no game installation/update management.
   hash index during an update and reloaded only when another writer changes
   it). Manually chosen covers are never replaced. A scan (file monitor, refresh
   button or a newly added folder) automatically searches covers only for games
-  it added, quietly and on the same worker; with Animated covers active the
-  SteamGridDB query asks for animated grids and falls back to a static one,
-  while the other providers stay static. The same newly added games are queued
+  it added, quietly and on the same worker, for both cover kinds. The same newly
+  added games are queued
   on the single shared artwork worker, so Big Picture heroes, logos and icons
   are cached even if the console view has not been opened yet. Directory
   monitors cover both the configured roots and their direct game folders, and
