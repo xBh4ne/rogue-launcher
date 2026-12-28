@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg" width="120" alt="Rogue Launcher icon">
+  <img src="assets/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg" width="120" alt="Rogue Launcher icon">
 </p>
 
 <h1 align="center">Rogue Launcher</h1>
@@ -344,20 +344,18 @@ made the overlay fail to load (`err 126`).
 
 | Path | Content |
 | --- | --- |
-| `~/.config/launcher-x/config.json` | settings, paths, API key (mode `0600`) |
-| `~/.local/share/launcher-x/library.json` | game library and ignored ids |
-| `~/.local/share/launcher-x/covers/` | downloaded covers |
-| `~/.local/share/launcher-x/prefixes/` | WINEPREFIX directories, named after each game's stable id (e.g. `steam-413150`); older name-based directories are reused when present |
-| `~/.local/share/launcher-x/logs/launcher-x.log` | application and cover-provider diagnostics |
-| `~/.local/share/launcher-x/logs/games.log` | game process output |
-| `~/.local/share/launcher-x/logs/winetricks.log` | Windows component installation output |
+| `~/.config/rogue-launcher/config.json` | settings, paths, API key (mode `0600`) |
+| `~/.local/share/rogue-launcher/library.json` | game library and ignored ids |
+| `~/.local/share/rogue-launcher/covers/` | downloaded covers |
+| `~/.local/share/rogue-launcher/prefixes/` | WINEPREFIX directories, named after each game's stable id (e.g. `steam-413150`); older name-based directories are reused when present |
+| `~/.local/share/rogue-launcher/logs/rogue-launcher.log` | application and cover-provider diagnostics |
+| `~/.local/share/rogue-launcher/logs/games.log` | game process output |
+| `~/.local/share/rogue-launcher/logs/winetricks.log` | Windows component installation output |
 | `~/.cache/winetricks/` | Microsoft components downloaded by winetricks |
-| `~/.local/share/applications/launcher-x-*.desktop` | generated entries for local games |
+| `~/.local/share/applications/rogue-launcher-*.desktop` | generated entries for local games |
 
-The historical `launcher-x` directory names are kept so existing libraries,
-settings and prefixes survive the rename to Rogue Launcher. Locations can be
-overridden with `LAUNCHERX_CONFIG_DIR`, `LAUNCHERX_DATA_DIR` and
-`LAUNCHERX_CACHE_DIR`.
+Locations can be overridden with `ROGUE_LAUNCHER_CONFIG_DIR`,
+`ROGUE_LAUNCHER_DATA_DIR` and `ROGUE_LAUNCHER_CACHE_DIR`.
 
 ## Troubleshooting
 

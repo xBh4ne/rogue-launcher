@@ -10,10 +10,10 @@ echo "Building Rogue Launcher..."
 cargo build --release --manifest-path "$root/Cargo.toml"
 
 install -Dm755 "$root/target/release/rogue-launcher" "$prefix/bin/rogue-launcher"
-install -Dm644 "$root/assets/io.github.xBh4ne.LauncherX.desktop" \
-  "$prefix/share/applications/io.github.xBh4ne.LauncherX.desktop"
-install -Dm644 "$root/assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg" \
-  "$prefix/share/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg"
+install -Dm644 "$root/assets/io.github.xBh4ne.RogueLauncher.desktop" \
+  "$prefix/share/applications/io.github.xBh4ne.RogueLauncher.desktop"
+install -Dm644 "$root/assets/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg" \
+  "$prefix/share/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg"
 install -Dm755 "$root/third_party/winetricks/winetricks" \
   "$prefix/share/rogue-launcher/winetricks"
 install -Dm644 "$root/third_party/winetricks/COPYING" \

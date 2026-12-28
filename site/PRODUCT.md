@@ -81,7 +81,7 @@ page; no docs subsite, pricing, login or checkout exists. (Inferred.)
 - `AUDIT.md` — measured startup and idle numbers (30 Nov 2026 release build).
 - `docs/screenshots/` — 7 real JPG screenshots at 1600×900 and one 960×540
   desktop grid GIF used to derive the hero loop and poster.
-- `assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg` —
+- `assets/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg` —
   the launcher icon (embedded PNG), also reused for the site header, favicons,
   manifest icons and OG card.
 - `assets/fonts/GoogleSans-{Regular,Medium,SemiBold,Bold}.ttf` and `OFL.txt`.

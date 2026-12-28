@@ -15,14 +15,14 @@
 # cover profile can be measured without touching the real config:
 #   XDG_CONFIG_HOME=/tmp/measure-cfg ./scripts/measure.sh static desktop 10
 #
-# Set `LAUNCHERX_GAMEPAD_DEVICE` to a FIFO to include the controller wakeup
+# Set `ROGUE_LAUNCHER_GAMEPAD_DEVICE` to a FIFO to include the controller wakeup
 # path (see AUDIT.md for the virtual-pad harness).
 set -u
 LABEL=${1:-run}
 MODE=${2:-bp}
 SECS=${3:-10}
-BIN=${LAUNCHERX_BIN:-$(dirname "$0")/../target/release/rogue-launcher}
-LOG=${TMPDIR:-/tmp}/launcherx-measure-$LABEL.log
+BIN=${ROGUE_LAUNCHER_BIN:-$(dirname "$0")/../target/release/rogue-launcher}
+LOG=${TMPDIR:-/tmp}/rogue-launcher-measure-$LABEL.log
 ARGS=()
 [ "$MODE" = "bp" ] && ARGS=(--big-picture)
 

@@ -25,21 +25,21 @@ accounts, no logins, no game installation/update management.
 
 - Repository text, README, commits and metadata are in **English**.
 - The product is **Rogue Launcher**. The window title and About dialog show it;
-  no other screen displays the product name. Internal identity is deliberately
-  stable across the rename: `APP_ID = io.github.xBh4ne.LauncherX`, the desktop
-  file/icon names, `APP_SLUG = launcher-x` (config/data/cache dirs, generated
-  `.desktop` entries and logs) and the `LAUNCHERX_*` variables. The CLI binary is
+  no other screen displays the product name. Internal identity:
+  `APP_ID = io.github.xBh4ne.RogueLauncher`, matching desktop file/icon names;
+  `APP_SLUG = rogue-launcher` for config/data/cache dirs, generated `.desktop`
+  entries and logs; `ROGUE_LAUNCHER_*` variables. The CLI binary is
   `rogue-launcher`.
 - Custom symbolic icons live in `assets/icons/hicolor/symbolic/apps`: the
   hicolor `index.theme` only indexes `symbolic/apps`, so icons placed in other
   contexts (e.g. `symbolic/actions`) are silently ignored by the icon theme.
-  The application icon is `assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg`
+  The application icon is `assets/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg`
   (installed and AppImage scripts read it from there); the site header,
   favicons, manifest icons and OG card reuse the same artwork, so keep them in
   sync when the icon changes.
 - The SteamGridDB API key is a **secret**: it lives only in the local config
-  (`~/.config/launcher-x/config.json`) or `LAUNCHERX_SGDB_KEY`. Never commit it,
-  never hardcode it.
+  (`~/.config/rogue-launcher/config.json`) or `ROGUE_LAUNCHER_SGDB_KEY`. Never
+  commit it, never hardcode it.
 - The repository is public; keep commits, issues and release notes clean.
 - Keep GTK/Libadwaita feature flags at `v4_22` / `v1_9`: CI runs on Ubuntu
   with GTK 4.22 and Libadwaita 1.9, while local dev may use newer versions.
@@ -69,8 +69,8 @@ accounts, no logins, no game installation/update management.
   planner and process tracker. Do not add a second database, launcher or process
   monitor.
 - Controller support uses the Linux joystick API (`/dev/input/js*`) with no new
-  crate. `LAUNCHERX_GAMEPAD_DEVICE` is a diagnostic override for self-contained
-  tests. Keep controller reading off the GTK main thread. The desktop runs its
+  crate. `ROGUE_LAUNCHER_GAMEPAD_DEVICE` is a diagnostic override for
+  self-contained tests. Keep controller reading off the GTK main thread. The desktop runs its
   own reader for the center/guide button (`BTN_MODE`, found with
   `JSIOCGBTNMAP`, fallback js button 8); pressing it opens Big Picture even
   before the console page has been built. This reader is created lazily and is
@@ -85,13 +85,13 @@ accounts, no logins, no game installation/update management.
 ## Architecture (macro level)
 
 - Rust workspace, edition 2024.
-  - `crates/launcherx-core`: no GTK dependency. Handles VDF parsing, Steam/Epic/
+  - `crates/rogue-launcher-core`: no GTK dependency. Handles VDF parsing, Steam/Epic/
     local discovery, executable detection, online-fix detection and overrides,
     Proton discovery, launch planning, settings/library persistence, cover
     providers (SteamGridDB, Steam and the internal others), the cover source
     cache, the pure per-game `InfoView` derivation and winetricks component
     installation.
-  - `crates/launcherx-gtk`: binary `rogue-launcher`. GTK4/Libadwaita UI, background
+  - `crates/rogue-launcher-gtk`: binary `rogue-launcher`. GTK4/Libadwaita UI, background
     threads sending `Job`s to the main loop via `mpsc` + a self-pipe wakeup.
     `app.rs` owns the window and job dispatch, `widgets.rs` builds tiles/rows,
     `cover_index.rs` resolves cover files, `asset_manager.rs` edits the
@@ -351,7 +351,7 @@ accounts, no logins, no game installation/update management.
   bypasses; errors are never cached as "not found". The GTK update runs on a
   worker thread and reports its progress and final result in the shared
   desktop status pill; a manual refresh also opens a final summary with a retry
-  action. Diagnostics are also written to `logs/launcher-x.log`;
+  action. Diagnostics are also written to `logs/rogue-launcher.log`;
   secrets are never logged. `rogue-launcher --check-covers "Title" --provider igdb`
   probes the full request/selection/download path.
   The per-game cover manager (`asset_manager.rs`) opens from the editor and is
@@ -747,8 +747,8 @@ builds it on `master`).
 A GUI smoke test is useful after UI changes: the window must open, scan local
 Steam/Epic data and keep running until closed. For Big Picture, start with
 `--big-picture`, verify entry/exit (`Esc`, controller B/Back, `Ctrl+B`), section
-switching, detail/play and settings. `LAUNCHERX_GAMEPAD_DEVICE` can point at a
-FIFO for self-contained controller navigation tests. `LX_SHOW_TITLES=1
+switching, detail/play and settings. `ROGUE_LAUNCHER_GAMEPAD_DEVICE` can point at
+a FIFO for self-contained controller navigation tests. `LX_SHOW_TITLES=1
 LX_TITLE_DIAG=1` forces every grid title visible and prints `TITLE_CLIP` with
 viewport/ink/slack for each tile; every line must end with `ok=true`. Run it on
 the native build and the AppImage.

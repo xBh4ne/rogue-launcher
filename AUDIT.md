@@ -133,7 +133,7 @@ XDG_CONFIG_HOME=/tmp/cfg ./scripts/measure.sh static desktop 10  # static covers
 ```
 
 Virtual-pad harness used for screenshots and the leak loop (kept outside the
-repository): a FIFO passed through `LAUNCHERX_GAMEPAD_DEVICE` and a small writer
+repository): a FIFO passed through `ROGUE_LAUNCHER_GAMEPAD_DEVICE` and a small writer
 that emits 8-byte joystick packets (`time, value, type, number`), plus `grim`
 for 1920×1080 captures. The five-screen script is Home → Library → Detail →
 Search → Settings; screenshot diffs are computed with PIL and the clock region is

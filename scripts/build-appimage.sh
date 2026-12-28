@@ -41,14 +41,14 @@ for font in assets/fonts/GoogleSans-*.ttf; do
 done
 install -Dm644 assets/fonts/OFL.txt \
   "$appdir/usr/share/rogue-launcher/fonts/OFL.txt"
-install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
-  "$appdir/io.github.xBh4ne.LauncherX.desktop"
-install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \
-  "$appdir/io.github.xBh4ne.LauncherX.svg"
-install -Dm644 assets/io.github.xBh4ne.LauncherX.desktop \
-  "$appdir/usr/share/applications/io.github.xBh4ne.LauncherX.desktop"
-install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg \
-  "$appdir/usr/share/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg"
+install -Dm644 assets/io.github.xBh4ne.RogueLauncher.desktop \
+  "$appdir/io.github.xBh4ne.RogueLauncher.desktop"
+install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg \
+  "$appdir/io.github.xBh4ne.RogueLauncher.svg"
+install -Dm644 assets/io.github.xBh4ne.RogueLauncher.desktop \
+  "$appdir/usr/share/applications/io.github.xBh4ne.RogueLauncher.desktop"
+install -Dm644 assets/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg \
+  "$appdir/usr/share/icons/hicolor/scalable/apps/io.github.xBh4ne.RogueLauncher.svg"
 for icon in assets/icons/hicolor/symbolic/apps/*.svg; do
   install -Dm644 "$icon" \
     "$appdir/usr/share/icons/hicolor/symbolic/apps/$(basename "$icon")"

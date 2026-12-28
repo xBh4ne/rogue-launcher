@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Rogue Launcher
+GenericName=Game Launcher
+Comment=Launch Steam, Epic and DRM-free games from one place
+Exec=rogue-launcher
+TryExec=rogue-launcher
+Icon=io.github.xBh4ne.RogueLauncher
+Terminal=false
+Categories=Game;Utility;
+Keywords=game;launcher;steam;epic;proton;umu;
+StartupNotify=true

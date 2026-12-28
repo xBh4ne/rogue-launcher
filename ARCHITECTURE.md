@@ -6,7 +6,7 @@ is about how the pieces fit together.
 
 ## Workspace
 
-- `crates/launcherx-core`: no GTK dependency.
+- `crates/rogue-launcher-core`: no GTK dependency.
   - `model.rs`: `Game`, ids (`steam:`, `epic:`, `local:`), metadata.
   - `import/`: Steam/Epic/local discovery from files on disk only.
   - `launch.rs` / `proton.rs` / `onlinefix.rs`: launch planning, Proton and
@@ -16,7 +16,7 @@ is about how the pieces fit together.
     with the bundled winetricks and the selected Proton.
   - `artwork.rs` / `providers.rs`: cover providers, provider priority and the
     artwork cache index.
-- `crates/launcherx-gtk`: the `rogue-launcher` binary.
+- `crates/rogue-launcher-gtk`: the `rogue-launcher` binary.
   - `app.rs`: `Ui` (application state), the desktop window, job dispatch.
   - `bigpicture/`: the console interface (`mod.rs` orchestrator, `home`,
     `browser`, `detail`, `settings_page`, `search`, `cards`, `layers`, `ring`,
