@@ -337,7 +337,12 @@ summary {
   border-bottom: 1px solid var(--line);
   transition:
     background-color 0.25s ease,
-    border-color 0.25s ease;
+    border-color 0.25s ease,
+    transform 0.28s var(--ease-out);
+}
+
+.site-header.is-hidden {
+  transform: translateY(calc(-100% - 1px));
 }
 
 .enhanced .site-header:not(.is-scrolled) {

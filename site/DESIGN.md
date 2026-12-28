@@ -40,7 +40,10 @@ hero layer behind the image rising from the bottom with a parabolic falloff
 section boundary so it never runs over the next section); the lower edge of
 the image overlaps the top of the Desktop section by `--hero-overlap` for
 depth. The fixed site header is transparent at the top of the page and
-switches to a solid `--bg` bar with a hairline border once scrolled. Asymmetric
+switches to a solid `--bg` bar with a hairline border once scrolled. It slides
+out of view on downward scroll and returns on upward scroll, staying visible
+near the top and while the mobile menu is open (instant under reduced motion).
+Asymmetric
 split section headers; sections are separated by background colour changes
 (`--bg`, `--bg-deep`, `--surface`, accent) with no section divider borders.
 Motion is handled by the bundled Motion

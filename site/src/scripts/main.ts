@@ -1296,16 +1296,50 @@ function initMobileMenu(): void {
 function initHeader(): void {
   const header = document.querySelector<HTMLElement>('.site-header');
   if (!header) return;
+
+  const HIDE_AFTER = 72;
   let ticking = false;
+  let lastY = Math.max(0, window.scrollY);
+
   const update = (): void => {
     ticking = false;
-    header.classList.toggle('is-scrolled', window.scrollY > 8);
+    const y = Math.max(0, window.scrollY);
+    header.classList.toggle('is-scrolled', y > 8);
+
+    if (y <= HIDE_AFTER) {
+      header.classList.remove('is-hidden');
+      lastY = y;
+      return;
+    }
+
+    if (header.querySelector('.mobile-menu[open]')) {
+      header.classList.remove('is-hidden');
+      lastY = y;
+      return;
+    }
+
+    const delta = y - lastY;
+    if (delta > 6) {
+      header.classList.add('is-hidden');
+      lastY = y;
+    } else if (delta < -4) {
+      header.classList.remove('is-hidden');
+      lastY = y;
+    }
   };
+
   const onScroll = (): void => {
     if (ticking) return;
     ticking = true;
     window.requestAnimationFrame(update);
   };
+
+  header.querySelectorAll('.mobile-menu summary').forEach((summary) => {
+    summary.addEventListener('click', () => {
+      header.classList.remove('is-hidden');
+    });
+  });
+
   update();
   window.addEventListener('scroll', onScroll, { passive: true });
 }
