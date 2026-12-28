@@ -68,8 +68,9 @@ that open the original image in a new tab.
 
 Wheel scrolling is smoothed by Lenis (`lenis`) with anchor navigation routed
 through it; it is destroyed under `prefers-reduced-motion: reduce`, where
-native instant scrolling applies. The mobile menu panel fades, lifts and scales
-from its top-right corner when opened and reverses on close (including outside
+native instant scrolling applies. The mobile menu panel spans the viewport
+width minus the outer gutter and fades, lifts and scales from its top-right
+corner when opened and reverses on close (including outside
 clicks, Escape, link clicks and closing while animating); reduced motion and
 no-JS toggle it instantly. All scroll and viewer effects are
 progressive enhancement added by JavaScript; without JavaScript or with
