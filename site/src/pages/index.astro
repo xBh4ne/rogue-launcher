@@ -5,6 +5,7 @@ import Icon from '../components/Icon.astro';
 import SourceIcon from '../components/SourceIcon.astro';
 
 import icon from '../assets/brand/icon.png';
+import lion from '../assets/brand/roaring-lion.png';
 import coverManager from '../assets/screenshots/desktop-cover-manager.jpg';
 import coverManagerFull from '../assets/screenshots/desktop-cover-manager.jpg?url';
 import preferences from '../assets/screenshots/desktop-preferences.jpg';
@@ -1059,4 +1060,15 @@ cd rogue-launcher
       </div>
     </div>
   </footer>
+  <div class="footer-mascot" aria-hidden="true">
+    <Picture
+      src={lion}
+      formats={['avif', 'webp']}
+      widths={[300, 450, 600, 750]}
+      sizes="(max-width: 620px) 68vw, 420px"
+      alt=""
+      loading="lazy"
+      decoding="async"
+    />
+  </div>
 </Base>

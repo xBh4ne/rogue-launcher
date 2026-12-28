@@ -1758,10 +1758,30 @@ kbd {
 /* Footer */
 
 .site-footer {
+  position: relative;
+  z-index: 2;
   padding: clamp(40px, 5vw, 56px) 0 32px;
   background: var(--bg-deep);
   color: var(--text-muted);
   font-size: 0.9375rem;
+}
+
+.footer-mascot {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  margin-top: calc(-1 * clamp(36px, 5vw, 84px));
+  overflow: hidden;
+  background: var(--bg-deep);
+  pointer-events: none;
+}
+
+.footer-mascot picture,
+.footer-mascot img {
+  display: block;
+  width: clamp(250px, 34vw, 420px);
+  height: auto;
 }
 
 .footer__top {

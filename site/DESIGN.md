@@ -87,6 +87,10 @@ animations are disabled.
 - Video: silent WebM/MP4 loop over a responsive AVIF/WebP poster picture,
   with reduced-motion pause; sources load after initial paint/idle or user
   interaction, and the control is revealed by JS only.
+- Footer mascot: the decorative roaring-lion PNG sits below the footer on the
+  same `--bg-deep` floor, pulled up behind the footer edge so it appears to
+  peek out from underneath; served as a lazy AVIF/WebP picture and hidden
+  from assistive technology.
 - Performance: stylesheet inlined, LCP poster preloaded with
   `fetchpriority="high"`, icons served through Astro `<Picture>`, and release
   metadata refreshed only on download intent (keeps Lighthouse

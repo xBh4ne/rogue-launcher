@@ -113,8 +113,8 @@ accounts, no logins, no game installation/update management.
   and launch code.
 - Marketing site: `site/` is a static Astro project served under
   `/rogue-launcher/` and deployed to GitHub Pages by
-  `.github/workflows/pages.yml`. It reuses the launcher icon, bundled Google
-  Sans and real screenshots; product facts come from `README.md` and `AUDIT.md`
+  `.github/workflows/pages.yml`. It reuses the launcher icon, the roaring-lion
+  footer mascot, bundled Google Sans and real screenshots; product facts come from `README.md` and `AUDIT.md`
   with no invented claims. Primary download links and the FAQ work without
   JavaScript; JS enhances tabs, copy buttons, the grid video, latest-release
   metadata, Lenis smooth scrolling, Motion-powered hero/scroll reveals and a

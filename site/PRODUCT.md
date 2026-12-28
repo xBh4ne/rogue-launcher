@@ -64,9 +64,10 @@ page; no docs subsite, pricing, login or checkout exists. (Inferred.)
   and Steam with a Proton build; the AUR package is prepared in the repo but
   not published, so the site must not present `yay -S rogue-launcher` as live.
 - Existing assets are reused: launcher icon, Google Sans static fonts (SIL
-  OFL 1.1, licence shipped), real desktop and Big Picture screenshots, and
-  the desktop grid recording (converted to silent WebM/MP4, with a responsive
-  AVIF/WebP poster picture).
+  OFL 1.1, licence shipped), real desktop and Big Picture screenshots, the
+  desktop grid recording (converted to silent WebM/MP4, with a responsive
+  AVIF/WebP poster picture), and the decorative roaring-lion illustration
+  peeking from below the footer (`site/src/assets/brand/roaring-lion.png`).
 - Public repository and site text are in English.
 - Base path is `/rogue-launcher/`; every internal link and asset must respect
   the Astro `base` setting.
