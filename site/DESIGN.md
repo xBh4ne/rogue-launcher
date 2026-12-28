@@ -35,8 +35,9 @@ measure capped near 65ch. Code uses the system monospace stack.
 1180px content wrap, fluid gutter, centered hero copy above a wide desktop
 preview (up to 1400px wide, 16:9) with a plain `--bg` gradient fade over the
 image, while a smooth circular lavender light gradient sits on the hero layer
-behind the image rising from the bottom (clipped at the section boundary so it
-never runs over the next section); the lower edge of the image overlaps the
+behind the image rising from the bottom (masked out around the top half of the
+screen and clipped at the section boundary so it never runs over the next
+section); the lower edge of the image overlaps the
 top of the Desktop section by `--hero-overlap` for depth. The fixed site
 header is transparent at the top of the page and switches to a solid `--bg`
 bar with a hairline border once scrolled. Asymmetric split
