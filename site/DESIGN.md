@@ -48,10 +48,11 @@ library (`motion`): the hero copy enters with a short stagger, the hero fade
 and an un-scaled vertical parallax shift follow page scroll, and the hero
 image starts tilted 16deg in 3D (top back, bottom toward the viewer via a
 parent `perspective`) and straightens flat in roughly the first quarter of a
-viewport of scroll. Content blocks
-fade, rise and (on media cards) settle from a slight scale once via `inView` +
-`animate`, plus the video controls, a 240ms panel fade on tab change, and
-micro transitions on controls.
+viewport of scroll. Content blocks fade, rise and (on media cards) settle
+from a slight scale once via `inView` + `animate`, then fade away smoothly as
+they pass through the top of the viewport (scroll-linked exit, reversible when
+scrolling back up), plus the video controls, a 240ms panel fade on tab change,
+and micro transitions on controls.
 
 Every screenshot keeps the original uncropped 16:9 frame as a real window,
 with a restrained `--window-radius` of 12px (10px on small screens) on the
@@ -62,9 +63,12 @@ keyboard navigation (arrows, Home/End, Esc, Backspace), browser Back handling,
 touch swipe and focus restore. Without JavaScript, triggers are plain links
 that open the original image in a new tab.
 
-All scroll and viewer effects are progressive enhancement added by JavaScript;
-without JavaScript or with `prefers-reduced-motion: reduce` all content is
-visible immediately and animations are disabled.
+Wheel scrolling is smoothed by Lenis (`lenis`) with anchor navigation routed
+through it; it is destroyed under `prefers-reduced-motion: reduce`, where
+native instant scrolling applies. All scroll and viewer effects are
+progressive enhancement added by JavaScript; without JavaScript or with
+`prefers-reduced-motion: reduce` all content is visible immediately and
+animations are disabled.
 
 ## Components
 

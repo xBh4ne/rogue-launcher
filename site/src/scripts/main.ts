@@ -1,6 +1,9 @@
+import Lenis from 'lenis';
 import { animate, inView, scroll } from 'motion';
 
 const GITHUB_RELEASE_API = 'https://api.github.com/repos/xBh4ne/rogue-launcher/releases/latest';
+
+let lenis: Lenis | null = null;
 
 interface ReleaseAsset {
   name: string;
@@ -181,6 +184,70 @@ function initCopyButtons(): void {
   });
 }
 
+function initSmoothScroll(): void {
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let anchorHandler: ((event: MouseEvent) => void) | null = null;
+
+  const teardown = (): void => {
+    lenis?.destroy();
+    lenis = null;
+    if (anchorHandler) {
+      document.removeEventListener('click', anchorHandler);
+      anchorHandler = null;
+    }
+  };
+
+  const setup = (): void => {
+    teardown();
+    if (reduceMotion.matches) return;
+
+    lenis = new Lenis({
+      autoRaf: true,
+      autoResize: true,
+      lerp: 0.1,
+      smoothWheel: true,
+    });
+
+    anchorHandler = (event: MouseEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const targetElement = event.target;
+      const link =
+        targetElement instanceof Element
+          ? targetElement.closest<HTMLAnchorElement>('a[href^="#"]')
+          : null;
+      if (!link) return;
+      const hash = link.getAttribute('href');
+      if (!hash || hash === '#') return;
+      let target: HTMLElement | null = null;
+      try {
+        target = document.querySelector<HTMLElement>(hash);
+      } catch {
+        return;
+      }
+      if (!target) return;
+
+      event.preventDefault();
+      lenis?.scrollTo(target, { duration: 1.1 });
+      if (window.location.hash !== hash) {
+        window.history.pushState(null, '', hash);
+      }
+    };
+    document.addEventListener('click', anchorHandler);
+  };
+
+  setup();
+  reduceMotion.addEventListener('change', setup);
+}
+
 function initTabs(): void {
   document.querySelectorAll<HTMLElement>('[data-tabset]').forEach((tabset) => {
     const tabs = Array.from(tabset.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
@@ -324,12 +391,30 @@ function initReveals(): void {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const observers: Array<() => void> = [];
   const animations = new Set<{ stop: () => void }>();
+  const exitCleanups: Array<() => void> = [];
+  const exitOffset: ['start 16%', 'end 16%'] = ['start 16%', 'end 16%'];
+
+  const attachExit = (item: HTMLElement): void => {
+    if (reduceMotion.matches || item.dataset.revealExit === 'on') return;
+    item.dataset.revealExit = 'on';
+    const exitAnimation = animate(item, { opacity: [1, 0] }, { ease: 'linear' });
+    const cancel = scroll(exitAnimation, { target: item, offset: exitOffset });
+    exitCleanups.push(() => {
+      cancel();
+      exitAnimation.stop();
+      item.style.opacity = '';
+      item.style.transform = '';
+      delete item.dataset.revealExit;
+    });
+  };
 
   const clearAll = (): void => {
     observers.forEach((stop) => stop());
     observers.length = 0;
     animations.forEach((animation) => animation.stop());
     animations.clear();
+    exitCleanups.forEach((cleanup) => cleanup());
+    exitCleanups.length = 0;
     items.forEach((item) => {
       item.style.opacity = '';
       item.style.transform = '';
@@ -341,6 +426,7 @@ function initReveals(): void {
 
     const fold = window.innerHeight * 0.9;
     const pending = items.filter((item) => item.getBoundingClientRect().top > fold);
+    const pendingSet = new Set(pending);
 
     pending.forEach((item) => {
       const siblings = item.parentElement
@@ -378,11 +464,16 @@ function initReveals(): void {
             animations.delete(animation);
             item.style.opacity = '';
             item.style.transform = '';
+            attachExit(item);
           });
         },
         { amount: 0.08, margin: '0px 0px -8% 0px' },
       );
       observers.push(stop);
+    });
+
+    items.forEach((item) => {
+      if (!pendingSet.has(item)) attachExit(item);
     });
   };
 
@@ -645,6 +736,7 @@ function initLightbox(): void {
     video.pause();
     dialog.close();
     document.documentElement.classList.remove('lightbox-open');
+    lenis?.start();
     if (!fromHistory && pushedHistory) {
       pushedHistory = false;
       history.back();
@@ -666,6 +758,7 @@ function initLightbox(): void {
     lastTrigger = opener ?? null;
     dialog.showModal();
     document.documentElement.classList.add('lightbox-open');
+    lenis?.stop();
     const state =
       typeof history.state === 'object' && history.state ? history.state : {};
     history.pushState({ ...state, lightbox: true }, '');
@@ -825,6 +918,7 @@ function initHeader(): void {
 function init(): void {
   document.documentElement.classList.add('enhanced');
   initHeader();
+  initSmoothScroll();
   initTabs();
   initVideo();
   initHeroIntro();
