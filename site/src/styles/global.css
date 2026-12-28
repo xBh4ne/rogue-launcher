@@ -2093,10 +2093,11 @@ html.lightbox-open body {
   }
 
   .perf-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .perf-card--lead {
+    grid-column: 1 / -1;
     grid-row: auto;
   }
 
@@ -2159,6 +2160,67 @@ html.lightbox-open body {
 
   .lightbox__nav--next {
     right: calc(50% - 60px);
+  }
+}
+
+@media (max-width: 640px) {
+  .perf-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .perf-card {
+    padding: 18px 16px;
+    border-radius: 16px;
+  }
+
+  .perf-card--lead {
+    padding: 22px 20px;
+  }
+
+  .perf-card__label {
+    font-size: 0.8125rem;
+  }
+
+  .perf-card__value {
+    margin: 8px 0 6px;
+    font-size: clamp(1.9rem, 8vw, 2.5rem);
+  }
+
+  .perf-card__meta {
+    font-size: 0.75rem;
+  }
+
+  .perf-card--lead .perf-card__label {
+    font-size: 0.9375rem;
+  }
+
+  .perf-card--lead .perf-card__value {
+    margin-top: 14px;
+    margin-bottom: 10px;
+    font-size: clamp(4rem, 19vw, 5.5rem);
+  }
+
+  .perf-card:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .tablist {
+    flex-wrap: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tablist::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab {
+    flex: 0 0 auto;
+    padding: 6px 12px;
+    font-size: 0.875rem;
+    white-space: nowrap;
   }
 }
 
