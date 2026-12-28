@@ -660,25 +660,33 @@ const jsonLd = JSON.stringify({
           <div class="perf-card perf-card--lead" data-reveal>
             <span class="perf-card__art" aria-hidden="true"><Icon name="timer" size={240} /></span>
             <dt class="perf-card__label">Launch to window</dt>
-            <dd class="perf-card__value">~60<span class="perf-card__unit">ms</span></dd>
+            <dd class="perf-card__value">
+              <span class="perf-card__prefix">~</span><span class="perf-card__number" data-count-to="60" data-count-decimals="0">60</span><span class="perf-card__unit">ms</span>
+            </dd>
             <dd class="perf-card__meta">Warm caches</dd>
           </div>
           <div class="perf-card" data-reveal>
             <span class="perf-card__art" aria-hidden="true"><Icon name="moon" size={150} /></span>
             <dt class="perf-card__label">Idle wakeups</dt>
-            <dd class="perf-card__value">0<span class="perf-card__unit">/s</span></dd>
+            <dd class="perf-card__value">
+              <span class="perf-card__number" data-count-to="0" data-count-decimals="0">0</span><span class="perf-card__unit">/s</span>
+            </dd>
             <dd class="perf-card__meta">No polling</dd>
           </div>
           <div class="perf-card" data-reveal>
             <span class="perf-card__art" aria-hidden="true"><Icon name="package" size={150} /></span>
             <dt class="perf-card__label">Release binary</dt>
-            <dd class="perf-card__value">7.1<span class="perf-card__unit">MiB</span></dd>
+            <dd class="perf-card__value">
+              <span class="perf-card__number" data-count-to="7.1" data-count-decimals="1">7.1</span><span class="perf-card__unit">MiB</span>
+            </dd>
             <dd class="perf-card__meta">Thin LTO, stripped</dd>
           </div>
           <div class="perf-card" data-reveal>
             <span class="perf-card__art" aria-hidden="true"><Icon name="shield" size={150} /></span>
             <dt class="perf-card__label">Accounts, telemetry, services</dt>
-            <dd class="perf-card__value">0</dd>
+            <dd class="perf-card__value">
+              <span class="perf-card__number" data-count-to="0" data-count-decimals="0">0</span>
+            </dd>
             <dd class="perf-card__meta">Local data only</dd>
           </div>
         </dl>

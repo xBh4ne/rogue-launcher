@@ -513,6 +513,49 @@ function initReveals(): void {
   });
 }
 
+function initCounters(): void {
+  const numbers = Array.from(document.querySelectorAll<HTMLElement>('[data-count-to]'));
+  if (!numbers.length) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+  numbers.forEach((element) => {
+    const target = Number(element.dataset.countTo ?? '0');
+    const decimals = Math.max(0, Number(element.dataset.countDecimals ?? '0'));
+    if (!Number.isFinite(target)) return;
+    if (target > 0) {
+      element.textContent = (0).toFixed(decimals);
+    }
+
+    let stop = (): void => {};
+    stop = inView(
+      element,
+      () => {
+        stop();
+        animate(
+          element,
+          { scale: [0.86, 1], opacity: [0.35, 1] },
+          { duration: 0.55, ease: [0.16, 1, 0.3, 1] },
+        );
+        if (target <= 0) return;
+        const duration = 1100;
+        const started = window.performance.now();
+        const tick = (now: number): void => {
+          const progress = Math.min(1, (now - started) / duration);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          element.textContent = (target * eased).toFixed(decimals);
+          if (progress < 1) {
+            window.requestAnimationFrame(tick);
+          } else {
+            element.textContent = target.toFixed(decimals);
+          }
+        };
+        window.requestAnimationFrame(tick);
+      },
+      { amount: 0.6, margin: '0px 0px -8% 0px' },
+    );
+  });
+}
+
 function initHeroIntro(): void {
   const copy = document.querySelector<HTMLElement>('.hero__copy');
   if (!copy) return;
@@ -995,6 +1038,7 @@ function init(): void {
   initHeroIntro();
   initHeroMotion();
   initReveals();
+  initCounters();
   initLightbox();
   initCopyButtons();
   initMobileMenu();

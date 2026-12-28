@@ -1276,8 +1276,10 @@ kbd {
   min-width: 0;
   padding: clamp(20px, 2.6vw, 30px);
   overflow: hidden;
-  background: var(--bg);
-  border: 1px solid var(--line);
+  background:
+    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.22), transparent 58%),
+    linear-gradient(145deg, rgba(199, 181, 255, 0.13) 0%, rgba(199, 181, 255, 0.03) 42%, var(--bg) 86%);
+  border: 1px solid rgba(235, 228, 255, 0.16);
   border-radius: 18px;
   isolation: isolate;
 }
@@ -1286,10 +1288,10 @@ kbd {
   grid-row: span 3;
   justify-content: flex-start;
   padding: clamp(24px, 3.6vw, 44px);
-  border-color: rgba(199, 181, 255, 0.38);
+  border-color: rgba(199, 181, 255, 0.48);
   background:
-    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.16), transparent 56%),
-    var(--bg);
+    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.38), rgba(169, 139, 245, 0.1) 44%, transparent 72%),
+    linear-gradient(145deg, rgba(199, 181, 255, 0.24) 0%, rgba(199, 181, 255, 0.06) 44%, var(--bg) 88%);
 }
 
 .perf-card > :not(.perf-card__art) {
@@ -1305,7 +1307,7 @@ kbd {
   display: block;
   width: clamp(92px, 9.5vw, 132px);
   color: var(--accent);
-  opacity: 0.13;
+  opacity: 0.16;
   transform: rotate(-9deg);
   pointer-events: none;
 }
@@ -1321,7 +1323,7 @@ kbd {
   right: -30px;
   bottom: -38px;
   width: clamp(170px, 20vw, 270px);
-  opacity: 0.11;
+  opacity: 0.14;
   transform: rotate(-7deg);
 }
 
@@ -1352,6 +1354,15 @@ kbd {
   line-height: 0.95;
   letter-spacing: -0.045em;
   font-variant-numeric: tabular-nums;
+}
+
+.perf-card__number {
+  display: inline-block;
+  transform-origin: left bottom;
+}
+
+.perf-card--lead .perf-card__number {
+  min-width: 2ch;
 }
 
 .perf-card__unit {
@@ -2278,7 +2289,7 @@ html.lightbox-open body {
     right: -16px;
     bottom: -18px;
     width: 88px;
-    opacity: 0.14;
+    opacity: 0.16;
   }
 
   .perf-card--lead .perf-card__art {
