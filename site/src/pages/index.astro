@@ -999,8 +999,9 @@ cd rogue-launcher
   </dialog>
 
   <footer class="site-footer">
-    <div class="wrap">
-      <div class="footer__top">
+    <div class="wrap footer-layout">
+      <div class="footer-content">
+        <div class="footer__top">
         <div class="footer__brand">
           <Picture
             src={icon}
@@ -1030,19 +1031,20 @@ cd rogue-launcher
         <p>
           © 2026 xBh4ne. Built with Rust, GTK 4 and Libadwaita. Google Sans is used under the <a href={`${base}fonts/OFL.txt`} target="_blank" rel="noopener noreferrer">SIL Open Font License 1.1</a>.
         </p>
-        <a class="footer__top-link" href="#top">Back to top <Icon name="arrow-up" size={15} /></a>
+          <a class="footer__top-link" href="#top">Back to top <Icon name="arrow-up" size={15} /></a>
+        </div>
+      </div>
+      <div class="footer-mascot" aria-hidden="true">
+        <Picture
+          src={lion}
+          formats={['avif', 'webp']}
+          widths={[300, 450, 600, 750]}
+          sizes="(max-width: 760px) 52vw, 240px"
+          alt=""
+          loading="lazy"
+          decoding="async"
+        />
       </div>
     </div>
   </footer>
-  <div class="footer-mascot" aria-hidden="true">
-    <Picture
-      src={lion}
-      formats={['avif', 'webp']}
-      widths={[300, 450, 600, 750]}
-      sizes="(max-width: 620px) 68vw, 420px"
-      alt=""
-      loading="lazy"
-      decoding="async"
-    />
-  </div>
 </Base>
