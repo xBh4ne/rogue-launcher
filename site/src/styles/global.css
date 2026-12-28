@@ -541,9 +541,27 @@ summary {
   margin: clamp(36px, 5vw, 56px) auto 0;
   overflow: hidden;
   background: var(--surface);
-  border: 1px solid var(--line-strong);
   border-radius: 24px;
   box-shadow: var(--shadow-card);
+}
+
+.hero__fade {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 26%,
+    var(--bg) 54%,
+    var(--bg) 100%
+  );
+  opacity: 0;
+}
+
+.hero__preview.is-motion .hero__media video {
+  will-change: transform;
 }
 
 .shot-card {
@@ -629,68 +647,18 @@ summary {
   display: inline-flex;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  @supports (animation-timeline: scroll()) {
-    .hero__preview {
-      /* Custom property keeps the timeline out of minified animation shorthands. */
-      --hero-timeline: scroll(root block);
-      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
-      mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
-      animation: hero-reveal linear both;
-      animation-timeline: var(--hero-timeline);
-      animation-range: 0 58vh;
-    }
-
-    .hero__preview video {
-      --hero-timeline: scroll(root block);
-      animation: hero-parallax linear both;
-      animation-timeline: var(--hero-timeline);
-      animation-range: 0 72vh;
-    }
-  }
-
-  @supports (animation-timeline: view()) {
-    [data-reveal] {
-      --reveal-timeline: view();
-      animation: reveal-up linear both;
-      animation-timeline: var(--reveal-timeline);
-      animation-range: entry 0% cover 30%;
-    }
-  }
+/* Scroll reveals are added by main.ts only for elements below the viewport. */
+.motion-reveal {
+  opacity: 0;
+  transform: translate3d(0, 20px, 0);
 }
 
-@keyframes hero-reveal {
-  from {
-    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
-    mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
-  }
-
-  to {
-    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 100%, transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 0%, #000 100%, transparent 100%);
-  }
-}
-
-@keyframes hero-parallax {
-  from {
-    transform: translate3d(0, -2%, 0) scale(1.08);
-  }
-
-  to {
-    transform: translate3d(0, 2%, 0) scale(1.08);
-  }
-}
-
-@keyframes reveal-up {
-  from {
-    opacity: 0;
-    translate: 0 18px;
-  }
-
-  to {
-    opacity: 1;
-    translate: 0 0;
-  }
+.motion-reveal.is-revealed {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.65s var(--ease-out) var(--reveal-delay, 0ms),
+    transform 0.65s var(--ease-out) var(--reveal-delay, 0ms);
 }
 
 .sources-bar {

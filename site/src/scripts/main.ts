@@ -315,6 +315,154 @@ function initVideo(): void {
   syncPlayback();
 }
 
+function initReveals(): void {
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[data-reveal]'));
+  if (!items.length || !('IntersectionObserver' in window)) return;
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let observer: IntersectionObserver | null = null;
+
+  const revealAll = (): void => {
+    observer?.disconnect();
+    observer = null;
+    items.forEach((item) => {
+      item.classList.remove('motion-reveal');
+      item.classList.add('is-revealed');
+    });
+  };
+
+  const setup = (): void => {
+    if (reduceMotion.matches) {
+      revealAll();
+      return;
+    }
+
+    const fold = window.innerHeight * 0.9;
+    const pending = items.filter((item) => {
+      if (item.classList.contains('is-revealed')) return false;
+      return item.getBoundingClientRect().top > fold;
+    });
+
+    if (!pending.length) return;
+
+    pending.forEach((item) => {
+      const siblings = item.parentElement
+        ? Array.from(item.parentElement.children).filter((child) =>
+            child.hasAttribute('data-reveal'),
+          )
+        : [];
+      const order = Math.max(0, siblings.indexOf(item));
+      item.style.setProperty('--reveal-delay', `${Math.min(order, 3) * 55}ms`);
+      item.classList.add('motion-reveal');
+    });
+
+    observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return;
+          const item = entry.target as HTMLElement;
+          observer?.unobserve(item);
+          window.requestAnimationFrame(() => item.classList.add('is-revealed'));
+        });
+      },
+      { rootMargin: '0px 0px -8% 0px', threshold: 0.05 },
+    );
+
+    pending.forEach((item) => observer?.observe(item));
+  };
+
+  setup();
+  reduceMotion.addEventListener('change', () => {
+    if (reduceMotion.matches) {
+      revealAll();
+    } else {
+      setup();
+    }
+  });
+}
+
+function initHeroMotion(): void {
+  const preview = document.querySelector<HTMLElement>('.hero__preview');
+  const fade = preview?.querySelector<HTMLElement>('[data-hero-fade]');
+  const video = preview?.querySelector<HTMLVideoElement>('video');
+  if (!preview || !fade || !video) return;
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let enabled = false;
+  let raf = 0;
+  let current = 0;
+  let target = 0;
+  let applied = -1;
+
+  const computeTarget = (): number => {
+    const range = Math.max(window.innerHeight * 0.58, 320);
+    return Math.min(1, Math.max(0, window.scrollY / range));
+  };
+
+  const apply = (progress: number): void => {
+    if (Math.abs(progress - applied) < 0.0005) return;
+    applied = progress;
+    fade.style.opacity = (1 - progress).toFixed(3);
+    const offset = -2 + progress * 4;
+    video.style.transform = `translate3d(0, ${offset.toFixed(3)}%, 0) scale(1.08)`;
+  };
+
+  const tick = (): void => {
+    raf = 0;
+    if (!enabled) return;
+    const diff = target - current;
+    if (Math.abs(diff) > 0.0005) {
+      current += diff * 0.18;
+      apply(current);
+      raf = window.requestAnimationFrame(tick);
+    } else {
+      current = target;
+      apply(current);
+    }
+  };
+
+  const schedule = (): void => {
+    if (!enabled) return;
+    target = computeTarget();
+    if (!raf) raf = window.requestAnimationFrame(tick);
+  };
+
+  const enable = (): void => {
+    if (enabled) return;
+    enabled = true;
+    current = target = computeTarget();
+    applied = -1;
+    preview.classList.add('is-motion');
+    apply(current);
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule, { passive: true });
+    schedule();
+  };
+
+  const disable = (): void => {
+    if (!enabled) return;
+    enabled = false;
+    if (raf) window.cancelAnimationFrame(raf);
+    raf = 0;
+    preview.classList.remove('is-motion');
+    fade.style.opacity = '';
+    video.style.transform = '';
+    window.removeEventListener('scroll', schedule);
+    window.removeEventListener('resize', schedule);
+  };
+
+  const sync = (): void => {
+    if (reduceMotion.matches) {
+      disable();
+    } else {
+      enable();
+    }
+  };
+
+  sync();
+  reduceMotion.addEventListener('change', sync);
+}
+
 function initMobileMenu(): void {
   const menus = document.querySelectorAll<HTMLDetailsElement>('.mobile-menu');
   if (!menus.length) return;
@@ -357,6 +505,8 @@ function initMobileMenu(): void {
 function init(): void {
   initTabs();
   initVideo();
+  initHeroMotion();
+  initReveals();
   initCopyButtons();
   initMobileMenu();
   document.documentElement.classList.add('enhanced');
