@@ -1277,8 +1277,8 @@ kbd {
   padding: clamp(20px, 2.6vw, 30px);
   overflow: hidden;
   background:
-    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.22), transparent 58%),
-    linear-gradient(145deg, rgba(199, 181, 255, 0.13) 0%, rgba(199, 181, 255, 0.03) 42%, var(--bg) 86%);
+    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.32), rgba(169, 139, 245, 0.11) 38%, transparent 68%),
+    var(--bg);
   border: 1px solid rgba(235, 228, 255, 0.16);
   border-radius: 18px;
   isolation: isolate;
@@ -1290,8 +1290,8 @@ kbd {
   padding: clamp(24px, 3.6vw, 44px);
   border-color: rgba(199, 181, 255, 0.48);
   background:
-    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.38), rgba(169, 139, 245, 0.1) 44%, transparent 72%),
-    linear-gradient(145deg, rgba(199, 181, 255, 0.24) 0%, rgba(199, 181, 255, 0.06) 44%, var(--bg) 88%);
+    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.46), rgba(169, 139, 245, 0.14) 42%, transparent 72%),
+    var(--bg);
 }
 
 .perf-card > :not(.perf-card__art) {

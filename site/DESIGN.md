@@ -86,9 +86,10 @@ animations are disabled.
 - Performance: an asymmetric metric layout with one oversized accent lead
   card (`~60 ms` launch to window) spanning three compact cards (idle wakeups,
   release binary, accounts/telemetry/services); one short footnote links the
-  measured context and `AUDIT.md`. Each card carries a large, slightly
-  rotated lavender icon representing its metric (timer, moon, package, shield)
-  behind the text at low opacity, clipped by the card edge. Metric numbers
+  measured context and `AUDIT.md`. Each card carries one lavender gradient in
+  its lower-right corner and a large, slightly rotated icon for its metric
+  (timer, moon, package, shield) behind the text at low opacity, clipped by
+  the card edge. Metric numbers
   count up from zero and scale in the first time each card enters the
   viewport; reduced motion and no-JS show the final values. On small screens
   the lead and last cards span the full width with the two middle cards side
