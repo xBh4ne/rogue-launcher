@@ -937,7 +937,6 @@ summary {
 .mini-feature h3,
 .bp-controls__intro h3,
 .launch__notes h3,
-.perf__notes h3,
 .install-block h3,
 .install__alt h3,
 .desktop__extra h3 {
@@ -949,7 +948,6 @@ summary {
 .mini-feature p,
 .bp-controls__intro p,
 .launch__notes p,
-.perf__notes p,
 .install-block p,
 .install__alt p,
 .desktop__extra p {
@@ -1263,34 +1261,52 @@ kbd {
   background: var(--surface);
 }
 
-.stats {
+.perf-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: clamp(20px, 3vw, 40px);
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.9fr);
+  gap: clamp(14px, 2vw, 22px);
+  margin: 0;
 }
 
-.stat {
-  padding-top: 18px;
-  border-top: 1px solid var(--line-strong);
+.perf-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  padding: clamp(20px, 2.6vw, 30px);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 18px;
 }
 
-.stat__label {
+.perf-card--lead {
+  grid-row: span 3;
+  justify-content: flex-start;
+  padding: clamp(24px, 3.6vw, 44px);
+  border-color: rgba(199, 181, 255, 0.38);
+  background:
+    radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.16), transparent 56%),
+    var(--bg);
+}
+
+.perf-card__label {
   color: var(--text-muted);
   font-size: 0.875rem;
-  line-height: 1.45;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
-.stat__value {
-  margin: 12px 0 8px;
+.perf-card__value {
+  margin: 10px 0 8px;
   color: var(--text);
-  font-size: clamp(2.6rem, 4.4vw, 3.9rem);
+  font-size: clamp(2.3rem, 4vw, 3.4rem);
   font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.04em;
+  line-height: 0.95;
+  letter-spacing: -0.045em;
   font-variant-numeric: tabular-nums;
 }
 
-.stat__unit {
+.perf-card__unit {
   margin-left: 4px;
   color: var(--accent);
   font-size: 0.36em;
@@ -1298,53 +1314,43 @@ kbd {
   letter-spacing: 0;
 }
 
-.stat__note {
+.perf-card__meta {
   color: var(--text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.perf-card--lead .perf-card__label {
+  color: var(--text);
+  font-size: 1rem;
+}
+
+.perf-card--lead .perf-card__value {
+  margin: auto 0 14px;
+  color: var(--accent);
+  font-size: clamp(4.5rem, 10vw, 8rem);
+  line-height: 0.82;
+  letter-spacing: -0.06em;
+}
+
+.perf-card--lead .perf-card__unit {
+  font-size: 0.3em;
+}
+
+.perf-card--lead .perf-card__meta {
   font-size: 0.875rem;
-  line-height: 1.5;
 }
 
 .perf__source {
-  margin-top: 22px;
+  margin-top: clamp(20px, 3vw, 28px);
   color: var(--text-muted);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
 }
 
 .perf__source a {
   color: var(--accent);
   text-underline-offset: 3px;
-}
-
-.perf__notes {
-  display: grid;
-  gap: 0;
-  margin-top: clamp(32px, 5vw, 48px);
-}
-
-.perf__notes article {
-  display: grid;
-  grid-template-columns: minmax(0, 0.5fr) minmax(0, 1fr);
-  gap: clamp(16px, 4vw, 48px);
-  align-items: start;
-  padding: 18px 0;
-  border-top: 1px solid var(--line);
-}
-
-.perf__notes-title {
-  margin: 0 0 2px;
-  font-size: 1.3rem;
-  line-height: 1.25;
-  letter-spacing: -0.015em;
-}
-
-.perf__notes article h3 {
-  font-size: 1.15rem;
-}
-
-.perf__notes p {
-  margin-top: 0;
-  max-width: 62ch;
 }
 
 /* Install section */
@@ -2086,9 +2092,16 @@ html.lightbox-open body {
     gap: 12px;
   }
 
-  .perf__notes article {
+  .perf-grid {
     grid-template-columns: 1fr;
-    gap: 6px;
+  }
+
+  .perf-card--lead {
+    grid-row: auto;
+  }
+
+  .perf-card--lead .perf-card__value {
+    margin-top: clamp(18px, 4vw, 28px);
   }
 
   .download-card {
@@ -2109,10 +2122,6 @@ html.lightbox-open body {
 }
 
 @media (max-width: 700px) {
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .launch__notes {
     grid-template-columns: 1fr;
     gap: 20px;
@@ -2165,11 +2174,6 @@ html.lightbox-open body {
 
   .keymap {
     grid-template-columns: 1fr;
-  }
-
-  .stats {
-    grid-template-columns: 1fr;
-    gap: 22px;
   }
 
   .bp-controls {

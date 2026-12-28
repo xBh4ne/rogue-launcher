@@ -83,6 +83,10 @@ animations are disabled.
 - Tabs: pill tablists that are hidden without JavaScript; all panels remain
   readable as a stacked list when JS is unavailable.
 - Code blocks: dark inset panel with copy button that appears only with JS.
+- Performance: an asymmetric metric layout with one oversized accent lead
+  card (`~60 ms` launch to window) spanning three compact cards (idle wakeups,
+  release binary, accounts/telemetry/services); one short footnote links the
+  measured context and `AUDIT.md`.
 - FAQ: native `<details name="faq">` accordion, no JS required.
 - Video: silent WebM/MP4 loop over a responsive AVIF/WebP poster picture,
   with reduced-motion pause; sources load after initial paint/idle or user

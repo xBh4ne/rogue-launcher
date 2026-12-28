@@ -653,61 +653,35 @@ const jsonLd = JSON.stringify({
       <div class="wrap">
         <header class="section-head" data-reveal>
           <h2 id="perf-title">Fast to open.<br /><span class="accent">Silent once open.</span></h2>
-          <p>Event-driven with no idle polling. These numbers are measured on a release build, not targets.</p>
+          <p>Measured on a release build, not targets.</p>
         </header>
 
-        <dl class="stats">
-          <div class="stat" data-reveal>
-            <dt class="stat__label">Desktop window, warm caches</dt>
-            <dd class="stat__value">~60<span class="stat__unit">ms</span></dd>
-            <dd class="stat__note">59 to 60 ms from launch to window on the test machine.</dd>
+        <dl class="perf-grid">
+          <div class="perf-card perf-card--lead" data-reveal>
+            <dt class="perf-card__label">Launch to window</dt>
+            <dd class="perf-card__value">~60<span class="perf-card__unit">ms</span></dd>
+            <dd class="perf-card__meta">Warm caches</dd>
           </div>
-          <div class="stat" data-reveal>
-            <dt class="stat__label">Wakeups per second, settled</dt>
-            <dd class="stat__value">0</dd>
-            <dd class="stat__note">No periodic main-loop work at idle.</dd>
+          <div class="perf-card" data-reveal>
+            <dt class="perf-card__label">Idle wakeups</dt>
+            <dd class="perf-card__value">0<span class="perf-card__unit">/s</span></dd>
+            <dd class="perf-card__meta">No polling</dd>
           </div>
-          <div class="stat" data-reveal>
-            <dt class="stat__label">Release binary</dt>
-            <dd class="stat__value">7.1<span class="stat__unit">MiB</span></dd>
-            <dd class="stat__note">7,471,656 bytes, thin LTO, symbols stripped.</dd>
+          <div class="perf-card" data-reveal>
+            <dt class="perf-card__label">Release binary</dt>
+            <dd class="perf-card__value">7.1<span class="perf-card__unit">MiB</span></dd>
+            <dd class="perf-card__meta">Thin LTO, stripped</dd>
           </div>
-          <div class="stat" data-reveal>
-            <dt class="stat__label">Accounts, telemetry, background services</dt>
-            <dd class="stat__value">0</dd>
-            <dd class="stat__note">Local data only. Nothing runs when the launcher is closed.</dd>
+          <div class="perf-card" data-reveal>
+            <dt class="perf-card__label">Accounts, telemetry, services</dt>
+            <dd class="perf-card__value">0</dd>
+            <dd class="perf-card__meta">Local data only</dd>
           </div>
         </dl>
 
         <p class="perf__source" data-reveal>
-          Measured 30 November 2026 at 1920×1080, Wayland/niri, GTK 4.22 / Libadwaita 1.9. Raw tables and
-          the repeatable sampler live in <a href={`${repoUrl}/blob/master/AUDIT.md`} target="_blank" rel="noopener noreferrer">AUDIT.md</a>.
+          Measured 30 Nov 2026 · 1920×1080 · Wayland/niri · GTK 4.22 / Libadwaita 1.9 · <a href={`${repoUrl}/blob/master/AUDIT.md`} target="_blank" rel="noopener noreferrer">AUDIT.md</a>
         </p>
-
-        <div class="perf__notes">
-          <h3 class="perf__notes-title" data-reveal>How it stays quiet</h3>
-          <article data-reveal>
-            <h3>Workers, not the main thread</h3>
-            <p>
-              Covers, backdrops, palettes and provider queries run off the GTK thread and cache on
-              disk.
-            </p>
-          </article>
-          <article data-reveal>
-            <h3>Idle means idle</h3>
-            <p>
-              Static covers settle at about 0% CPU; animations pause offscreen, behind dialogs and
-              during games.
-            </p>
-          </article>
-          <article data-reveal>
-            <h3>Local by design</h3>
-            <p>
-              Settings, library, covers and prefixes stay in XDG folders under rogue-launcher.
-              Network access is only for artwork and winetricks.
-            </p>
-          </article>
-        </div>
       </div>
     </section>
 
