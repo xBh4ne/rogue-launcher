@@ -34,14 +34,16 @@ measure capped near 65ch. Code uses the system monospace stack.
 
 1180px content wrap, fluid gutter, centered hero copy above a wide desktop
 preview (up to 1400px wide, 16:9) with a plain `--bg` gradient fade over the
-image, while a smooth circular lavender light gradient sits on the hero layer
-behind the image rising from the bottom (masked out around the top half of the
-screen and clipped at the section boundary so it never runs over the next
-section); the lower edge of the image overlaps the
-top of the Desktop section by `--hero-overlap` for depth. The fixed site
-header is transparent at the top of the page and switches to a solid `--bg`
-bar with a hairline border once scrolled. Asymmetric split
-section headers, hairline dividers. Motion is handled by the bundled Motion
+image, while a soft, diffuse circular lavender light gradient sits on the
+hero layer behind the image rising from the bottom with a parabolic falloff
+(masked out smoothly around the top half of the screen and clipped at the
+section boundary so it never runs over the next section); the lower edge of
+the image overlaps the top of the Desktop section by `--hero-overlap` for
+depth. The fixed site header is transparent at the top of the page and
+switches to a solid `--bg` bar with a hairline border once scrolled. Asymmetric
+split section headers; sections are separated by background colour changes
+(`--bg`, `--bg-deep`, `--surface`, accent) with no section divider borders.
+Motion is handled by the bundled Motion
 library (`motion`): the hero copy enters with a short stagger, the hero fade
 and an un-scaled vertical parallax shift follow page scroll, content blocks
 fade, rise and (on media cards) settle from a slight scale once via `inView` +

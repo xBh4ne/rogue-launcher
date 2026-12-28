@@ -515,17 +515,29 @@ summary {
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    transparent 30vh,
-    #000 56vh,
-    #000 84%,
+    rgba(0, 0, 0, 0.01) 18vh,
+    rgba(0, 0, 0, 0.04) 26vh,
+    rgba(0, 0, 0, 0.11) 34vh,
+    rgba(0, 0, 0, 0.23) 42vh,
+    rgba(0, 0, 0, 0.4) 50vh,
+    rgba(0, 0, 0, 0.58) 60vh,
+    rgba(0, 0, 0, 0.7) 72%,
+    rgba(0, 0, 0, 0.62) 82%,
+    rgba(0, 0, 0, 0.34) 92%,
     transparent 100%
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0,
-    transparent 30vh,
-    #000 56vh,
-    #000 84%,
+    rgba(0, 0, 0, 0.01) 18vh,
+    rgba(0, 0, 0, 0.04) 26vh,
+    rgba(0, 0, 0, 0.11) 34vh,
+    rgba(0, 0, 0, 0.23) 42vh,
+    rgba(0, 0, 0, 0.4) 50vh,
+    rgba(0, 0, 0, 0.58) 60vh,
+    rgba(0, 0, 0, 0.7) 72%,
+    rgba(0, 0, 0, 0.62) 82%,
+    rgba(0, 0, 0, 0.34) 92%,
     transparent 100%
   );
 }
@@ -540,13 +552,14 @@ summary {
   border-radius: 50%;
   background: radial-gradient(
     circle,
-    rgba(238, 230, 255, 0.72) 0%,
-    rgba(204, 186, 255, 0.54) 28%,
-    rgba(173, 144, 246, 0.28) 58%,
-    rgba(169, 139, 245, 0.08) 78%,
-    transparent 92%
+    rgba(238, 230, 255, 0.46) 0%,
+    rgba(204, 186, 255, 0.39) 20%,
+    rgba(173, 144, 246, 0.27) 40%,
+    rgba(169, 139, 245, 0.15) 58%,
+    rgba(169, 139, 245, 0.06) 74%,
+    transparent 88%
   );
-  filter: blur(24px);
+  filter: blur(36px);
   translate: -50% 50%;
   animation: hero-glow 12s ease-in-out infinite alternate;
 }
@@ -810,8 +823,6 @@ summary {
   gap: 8px 24px;
   margin-bottom: clamp(28px, 4vw, 44px);
   padding: 16px 0;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
   font-size: 0.9375rem;
 }
 
@@ -849,7 +860,6 @@ summary {
 
 .section {
   padding: clamp(64px, 8vw, 112px) 0;
-  border-top: 1px solid var(--line);
 }
 
 .section-head {
@@ -1233,8 +1243,6 @@ kbd {
 
 .perf {
   background: var(--surface);
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
 }
 
 .stats {
@@ -1599,6 +1607,10 @@ kbd {
 }
 
 /* FAQ */
+
+.faq {
+  background: var(--bg-deep);
+}
 
 .faq__grid {
   display: grid;
