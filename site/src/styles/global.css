@@ -617,23 +617,15 @@ summary {
   inset: 0;
   z-index: 2;
   pointer-events: none;
-  background:
-    radial-gradient(
-      circle at 50% 100%,
-      rgba(236, 228, 255, 0.78) 0%,
-      rgba(199, 181, 255, 0.46) 24%,
-      rgba(169, 139, 245, 0.2) 46%,
-      transparent 68%
-    ),
-    linear-gradient(
-      to bottom,
-      transparent 0%,
-      transparent 22%,
-      rgba(11, 10, 17, 0.55) 38%,
-      rgba(11, 10, 17, 0.94) 56%,
-      var(--bg) 76%,
-      rgba(11, 10, 17, 0.92) 100%
-    );
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    transparent 22%,
+    rgba(11, 10, 17, 0.55) 38%,
+    rgba(11, 10, 17, 0.94) 56%,
+    var(--bg) 78%,
+    var(--bg) 100%
+  );
   opacity: 0;
 }
 

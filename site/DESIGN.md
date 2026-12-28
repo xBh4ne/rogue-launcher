@@ -33,11 +33,11 @@ measure capped near 65ch. Code uses the system monospace stack.
 ## Layout and motion
 
 1180px content wrap, fluid gutter, centered hero copy above a wide desktop
-preview (up to 1400px wide, 16:9) that peeks from below a gradient fade, with
-a smooth circular lavender light gradient on the hero layer behind the image
-rising from the hero bottom (clipped to the hero so it never runs over the
-next section); the lower edge of the image overlaps the top of the Desktop
-section by `--hero-overlap` for depth. The fixed site
+preview (up to 1400px wide, 16:9) with a plain `--bg` gradient fade over the
+image, while a smooth circular lavender light gradient sits on the hero layer
+behind the image rising from the bottom (clipped at the section boundary so it
+never runs over the next section); the lower edge of the image overlaps the
+top of the Desktop section by `--hero-overlap` for depth. The fixed site
 header is transparent at the top of the page and switches to a solid `--bg`
 bar with a hairline border once scrolled. Asymmetric split
 section headers, hairline dividers. Motion is handled by the bundled Motion
