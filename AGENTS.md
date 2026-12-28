@@ -34,7 +34,9 @@ accounts, no logins, no game installation/update management.
   hicolor `index.theme` only indexes `symbolic/apps`, so icons placed in other
   contexts (e.g. `symbolic/actions`) are silently ignored by the icon theme.
   The application icon is `assets/icons/hicolor/scalable/apps/io.github.xBh4ne.LauncherX.svg`
-  (installed and AppImage scripts read it from there).
+  (installed and AppImage scripts read it from there); the site header,
+  favicons, manifest icons and OG card reuse the same artwork, so keep them in
+  sync when the icon changes.
 - The SteamGridDB API key is a **secret**: it lives only in the local config
   (`~/.config/launcher-x/config.json`) or `LAUNCHERX_SGDB_KEY`. Never commit it,
   never hardcode it.
@@ -109,6 +111,14 @@ accounts, no logins, no game installation/update management.
   below the monitor size after leaving Big Picture. `Ui` owns the shared state;
   both modes read the same `Library`, `Settings`, cover cache, `running` tracker
   and launch code.
+- Marketing site: `site/` is a static Astro project served under
+  `/rogue-launcher/` and deployed to GitHub Pages by
+  `.github/workflows/pages.yml`. It reuses the launcher icon, bundled Google
+  Sans and real screenshots; product facts come from `README.md` and `AUDIT.md`
+  with no invented claims. Primary download links and the FAQ work without
+  JavaScript; JS only enhances tabs, copy buttons, the grid video and
+  latest-release metadata. `site/PRODUCT.md` and `site/DESIGN.md` document the
+  site surface and design tokens.
 - State lives in XDG dirs; see `AppDirs` in core. JSON files are written
   atomically; settings file is private.
 - Game ids are stable (`steam:<appid>`, `epic:<ns>:<item>`, `local:<folder hash>`).
@@ -730,6 +740,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
 ```
+
+Site: `cd site && npm ci && npm run check && npm run build` (the Pages workflow
+builds it on `master`).
 
 A GUI smoke test is useful after UI changes: the window must open, scan local
 Steam/Epic data and keep running until closed. For Big Picture, start with

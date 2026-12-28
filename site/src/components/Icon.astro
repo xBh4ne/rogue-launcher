@@ -1,0 +1,93 @@
+---
+interface Props {
+  name:
+    | 'download'
+    | 'arrow-right'
+    | 'arrow-up'
+    | 'play'
+    | 'pause'
+    | 'copy'
+    | 'check'
+    | 'menu'
+    | 'chevron-down'
+    | 'external'
+    | 'github'
+    | 'folder';
+  class?: string;
+  size?: number | string;
+}
+
+const { name, class: className = '', size = 20 } = Astro.props;
+---
+
+<svg
+  class:list={['icon', className]}
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.8"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden="true"
+  focusable="false"
+>
+  {name === 'download' && (
+    <>
+      <path d="M12 3.5v11.5" />
+      <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
+      <path d="M4.5 20h15" />
+    </>
+  )}
+  {name === 'arrow-right' && (
+    <>
+      <path d="M4.5 12h14.5" />
+      <path d="m13.5 6.5 5.5 5.5-5.5 5.5" />
+    </>
+  )}
+  {name === 'arrow-up' && (
+    <>
+      <path d="M12 19.5V5" />
+      <path d="m6.5 10.5 5.5-5.5 5.5 5.5" />
+    </>
+  )}
+  {name === 'play' && (
+    <path d="M8 4.8v14.4L19.5 12 8 4.8Z" fill="currentColor" stroke="none" />
+  )}
+  {name === 'pause' && (
+    <path d="M7.5 5h3.2v14H7.5zM13.3 5h3.2v14h-3.2z" fill="currentColor" stroke="none" />
+  )}
+  {name === 'copy' && (
+    <>
+      <rect x="8" y="8" width="11" height="12" rx="2" />
+      <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2" />
+    </>
+  )}
+  {name === 'check' && <path d="m5 12.5 4.5 4.5L19 6.5" />}
+  {name === 'menu' && (
+    <>
+      <path d="M4 7h16" />
+      <path d="M4 12h16" />
+      <path d="M4 17h16" />
+    </>
+  )}
+  {name === 'chevron-down' && <path d="m6 9 6 6 6-6" />}
+  {name === 'external' && (
+    <>
+      <path d="M14 4h6v6" />
+      <path d="m20 4-9 9" />
+      <path d="M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+    </>
+  )}
+  {name === 'github' && (
+    <path
+      d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.55v-1.91c-3.2.7-3.87-1.37-3.87-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .3.21.66.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"
+      fill="currentColor"
+      stroke="none"
+    />
+  )}
+  {name === 'folder' && (
+    <path d="M3.5 7.5a2 2 0 0 1 2-2h3.4l2 2.2h7.6a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7.5Z" />
+  )}
+</svg>

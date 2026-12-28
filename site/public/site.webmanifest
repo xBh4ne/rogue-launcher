@@ -1,0 +1,22 @@
+{
+  "name": "Rogue Launcher",
+  "short_name": "Rogue",
+  "description": "Steam, Epic and DRM-free games in one fast, local-first GTK 4 launcher for Linux.",
+  "start_url": "/rogue-launcher/",
+  "scope": "/rogue-launcher/",
+  "display": "standalone",
+  "background_color": "#0b0a11",
+  "theme_color": "#0b0a11",
+  "icons": [
+    {
+      "src": "/rogue-launcher/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/rogue-launcher/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

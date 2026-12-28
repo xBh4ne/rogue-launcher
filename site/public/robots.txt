@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://xbh4ne.github.io/rogue-launcher/sitemap-index.xml

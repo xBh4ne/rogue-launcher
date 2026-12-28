@@ -1,3 +1,9 @@
 /target/
 *.tmp
 .DS_Store
+
+site/node_modules/
+site/dist/
+site/.astro/
+.taste-skill/
+.21st/

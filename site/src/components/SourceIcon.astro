@@ -1,0 +1,21 @@
+---
+import steam from '../assets/icons/steam.svg?raw';
+import epic from '../assets/icons/epic.svg?raw';
+import onlineFix from '../assets/icons/online-fix.svg?raw';
+import controller from '../assets/icons/game-controller.svg?raw';
+
+interface Props {
+  name: 'steam' | 'epic' | 'online-fix' | 'controller';
+  class?: string;
+}
+
+const { name, class: className = '' } = Astro.props;
+const svgs = {
+  steam,
+  epic,
+  'online-fix': onlineFix,
+  controller,
+};
+---
+
+<span class:list={['source-icon', `source-icon--${name}`, className]} aria-hidden="true" set:html={svgs[name]} />
