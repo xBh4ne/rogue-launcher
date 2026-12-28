@@ -34,13 +34,15 @@ measure capped near 65ch. Code uses the system monospace stack.
 
 1180px content wrap, fluid gutter, centered hero copy above a wide desktop
 preview that peeks from below a gradient fade, asymmetric split section
-headers, hairline dividers. Motion is restrained: the hero preview reveals and
-parallaxes with page scroll through a `requestAnimationFrame` transform/opacity
-tween (no mask animation), content blocks fade and rise in once as they enter
-the viewport via `IntersectionObserver`, plus the video play/pause control, a
-240ms panel fade on tab change, and micro transitions on controls. Scroll
-effects are progressive enhancement added by JavaScript; without JavaScript or
-with `prefers-reduced-motion: reduce` all content is visible immediately.
+headers, hairline dividers. Motion is restrained and handled by the bundled
+Motion library (`motion`): the hero fade and a small un-scaled vertical
+parallax shift follow page scroll, content blocks fade and rise in once via
+`inView` + `animate`, plus the video play/pause control, a 240ms panel fade on
+tab change, and micro transitions on controls. The hero screenshot keeps its
+original uncropped 16:9 frame with only a restrained 12px window corner radius
+(10px on small screens). All scroll effects are progressive enhancement added
+by JavaScript; without JavaScript or with `prefers-reduced-motion: reduce` all
+content is visible immediately.
 
 ## Components
 

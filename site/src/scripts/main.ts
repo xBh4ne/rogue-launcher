@@ -1,3 +1,5 @@
+import { animate, inView, scroll } from 'motion';
+
 const GITHUB_RELEASE_API = 'https://api.github.com/repos/xBh4ne/rogue-launcher/releases/latest';
 
 interface ReleaseAsset {
@@ -317,33 +319,28 @@ function initVideo(): void {
 
 function initReveals(): void {
   const items = Array.from(document.querySelectorAll<HTMLElement>('[data-reveal]'));
-  if (!items.length || !('IntersectionObserver' in window)) return;
+  if (!items.length) return;
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let observer: IntersectionObserver | null = null;
+  const observers: Array<() => void> = [];
+  const animations = new Set<{ stop: () => void }>();
 
-  const revealAll = (): void => {
-    observer?.disconnect();
-    observer = null;
+  const clearAll = (): void => {
+    observers.forEach((stop) => stop());
+    observers.length = 0;
+    animations.forEach((animation) => animation.stop());
+    animations.clear();
     items.forEach((item) => {
-      item.classList.remove('motion-reveal');
-      item.classList.add('is-revealed');
+      item.style.opacity = '';
+      item.style.transform = '';
     });
   };
 
   const setup = (): void => {
-    if (reduceMotion.matches) {
-      revealAll();
-      return;
-    }
+    if (reduceMotion.matches) return;
 
     const fold = window.innerHeight * 0.9;
-    const pending = items.filter((item) => {
-      if (item.classList.contains('is-revealed')) return false;
-      return item.getBoundingClientRect().top > fold;
-    });
-
-    if (!pending.length) return;
+    const pending = items.filter((item) => item.getBoundingClientRect().top > fold);
 
     pending.forEach((item) => {
       const siblings = item.parentElement
@@ -352,115 +349,120 @@ function initReveals(): void {
           )
         : [];
       const order = Math.max(0, siblings.indexOf(item));
-      item.style.setProperty('--reveal-delay', `${Math.min(order, 3) * 55}ms`);
-      item.classList.add('motion-reveal');
+      const delay = Math.min(order, 3) * 0.055;
+
+      item.style.opacity = '0';
+      item.style.transform = 'translate3d(0, 18px, 0)';
+
+      let shown = false;
+      const stop = inView(
+        item,
+        () => {
+          if (shown) return;
+          shown = true;
+          stop();
+          const animation = animate(
+            item,
+            { opacity: [0, 1], y: [18, 0] },
+            { duration: 0.65, ease: [0.16, 1, 0.3, 1], delay },
+          );
+          animations.add(animation);
+          animation.then(() => {
+            animations.delete(animation);
+            item.style.opacity = '';
+            item.style.transform = '';
+          });
+        },
+        { amount: 0.08, margin: '0px 0px -8% 0px' },
+      );
+      observers.push(stop);
     });
+  };
 
-    observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const item = entry.target as HTMLElement;
-          observer?.unobserve(item);
-          window.requestAnimationFrame(() => item.classList.add('is-revealed'));
-        });
-      },
-      { rootMargin: '0px 0px -8% 0px', threshold: 0.05 },
-    );
+  setup();
+  reduceMotion.addEventListener('change', () => {
+    clearAll();
+    if (!reduceMotion.matches) setup();
+  });
+}
 
-    pending.forEach((item) => observer?.observe(item));
+function initHeroMotion(): void {
+  const stage = document.querySelector<HTMLElement>('[data-hero-stage]');
+  const preview = stage?.querySelector<HTMLElement>('.hero__preview');
+  const fade = preview?.querySelector<HTMLElement>('[data-hero-fade]');
+  if (!stage || !preview || !fade) return;
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const toggle = preview.querySelector<HTMLButtonElement>('[data-video-toggle]');
+  let cleanups: Array<() => void> = [];
+  let resizeTimer = 0;
+
+  const teardown = (): void => {
+    cleanups.forEach((cleanup) => cleanup());
+    cleanups = [];
+    preview.classList.remove('is-motion');
+    preview.style.transform = '';
+    fade.style.opacity = '';
+    if (toggle) {
+      toggle.style.opacity = '';
+      toggle.style.pointerEvents = '';
+    }
+  };
+
+  const setup = (): void => {
+    teardown();
+    if (reduceMotion.matches) return;
+
+    const viewport = window.innerHeight || 1;
+    const stageTop = stage.getBoundingClientRect().top + window.scrollY;
+    const start = Math.min(92, Math.max(0, (stageTop / viewport) * 100));
+    const offset: [`start ${number}%`, 'start 0%'] = [
+      `start ${Number(start.toFixed(2))}%`,
+      'start 0%',
+    ];
+
+    preview.classList.add('is-motion');
+    fade.style.opacity = '1';
+    preview.style.transform = 'translate3d(0, 14px, 0)';
+
+    const fadeAnimation = animate(fade, { opacity: [1, 0] }, { ease: 'linear' });
+    const shiftAnimation = animate(preview, { y: [14, -14] }, { ease: 'linear' });
+    cleanups.push(scroll(fadeAnimation, { target: stage, offset }));
+    cleanups.push(scroll(shiftAnimation, { target: stage, offset }));
+    cleanups.push(() => fadeAnimation.stop());
+    cleanups.push(() => shiftAnimation.stop());
+
+    if (toggle) {
+      const toggleAnimation = animate(toggle, { opacity: [0, 1] }, { ease: 'linear' });
+      cleanups.push(scroll(toggleAnimation, { target: stage, offset }));
+      cleanups.push(() => toggleAnimation.stop());
+      cleanups.push(
+        scroll(
+          (progress) => {
+            toggle.style.pointerEvents = progress > 0.45 ? '' : 'none';
+          },
+          { target: stage, offset },
+        ),
+      );
+    }
   };
 
   setup();
   reduceMotion.addEventListener('change', () => {
     if (reduceMotion.matches) {
-      revealAll();
+      teardown();
     } else {
       setup();
     }
   });
-}
-
-function initHeroMotion(): void {
-  const preview = document.querySelector<HTMLElement>('.hero__preview');
-  const fade = preview?.querySelector<HTMLElement>('[data-hero-fade]');
-  const video = preview?.querySelector<HTMLVideoElement>('video');
-  if (!preview || !fade || !video) return;
-
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let enabled = false;
-  let raf = 0;
-  let current = 0;
-  let target = 0;
-  let applied = -1;
-
-  const computeTarget = (): number => {
-    const range = Math.max(window.innerHeight * 0.58, 320);
-    return Math.min(1, Math.max(0, window.scrollY / range));
-  };
-
-  const apply = (progress: number): void => {
-    if (Math.abs(progress - applied) < 0.0005) return;
-    applied = progress;
-    fade.style.opacity = (1 - progress).toFixed(3);
-    const offset = -2 + progress * 4;
-    video.style.transform = `translate3d(0, ${offset.toFixed(3)}%, 0) scale(1.08)`;
-  };
-
-  const tick = (): void => {
-    raf = 0;
-    if (!enabled) return;
-    const diff = target - current;
-    if (Math.abs(diff) > 0.0005) {
-      current += diff * 0.18;
-      apply(current);
-      raf = window.requestAnimationFrame(tick);
-    } else {
-      current = target;
-      apply(current);
-    }
-  };
-
-  const schedule = (): void => {
-    if (!enabled) return;
-    target = computeTarget();
-    if (!raf) raf = window.requestAnimationFrame(tick);
-  };
-
-  const enable = (): void => {
-    if (enabled) return;
-    enabled = true;
-    current = target = computeTarget();
-    applied = -1;
-    preview.classList.add('is-motion');
-    apply(current);
-    window.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule, { passive: true });
-    schedule();
-  };
-
-  const disable = (): void => {
-    if (!enabled) return;
-    enabled = false;
-    if (raf) window.cancelAnimationFrame(raf);
-    raf = 0;
-    preview.classList.remove('is-motion');
-    fade.style.opacity = '';
-    video.style.transform = '';
-    window.removeEventListener('scroll', schedule);
-    window.removeEventListener('resize', schedule);
-  };
-
-  const sync = (): void => {
-    if (reduceMotion.matches) {
-      disable();
-    } else {
-      enable();
-    }
-  };
-
-  sync();
-  reduceMotion.addEventListener('change', sync);
+  window.addEventListener(
+    'resize',
+    () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(setup, 150);
+    },
+    { passive: true },
+  );
 }
 
 function initMobileMenu(): void {

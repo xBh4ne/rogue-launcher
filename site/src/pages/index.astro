@@ -291,36 +291,38 @@ const jsonLd = JSON.stringify({
       </div>
 
       <div class="wrap">
-        <figure class="hero__preview">
-          <div class="video-shell hero__media">
-            <video
-              id="grid-video"
-              role="img"
-              width="960"
-              height="540"
-              muted
-              loop
-              playsinline
-              preload="metadata"
-              poster={`${base}media/desktop-grid-poster.jpg`}
-              aria-label="Rogue Launcher desktop view: a category sidebar beside a grid of animated game covers for Cyberpunk 2077, R.E.P.O., Balatro, Hollow Knight and more."
-            >
-              <source src={`${base}media/desktop-grid.webm`} type="video/webm" />
-              <source src={`${base}media/desktop-grid.mp4`} type="video/mp4" />
-            </video>
-            <button
-              class="video-toggle"
-              type="button"
-              data-video-toggle
-              aria-label="Pause animated desktop preview"
-              hidden
-            >
-              <span class="video-toggle__play"><Icon name="play" size={18} /></span>
-              <span class="video-toggle__pause"><Icon name="pause" size={18} /></span>
-            </button>
-          </div>
-          <div class="hero__fade" data-hero-fade aria-hidden="true"></div>
-        </figure>
+        <div class="hero__stage" data-hero-stage>
+          <figure class="hero__preview">
+            <div class="video-shell hero__media">
+              <video
+                id="grid-video"
+                role="img"
+                width="960"
+                height="540"
+                muted
+                loop
+                playsinline
+                preload="metadata"
+                poster={`${base}media/desktop-grid-poster.jpg`}
+                aria-label="Rogue Launcher desktop view: a category sidebar beside a grid of animated game covers for Cyberpunk 2077, R.E.P.O., Balatro, Hollow Knight and more."
+              >
+                <source src={`${base}media/desktop-grid.webm`} type="video/webm" />
+                <source src={`${base}media/desktop-grid.mp4`} type="video/mp4" />
+              </video>
+              <button
+                class="video-toggle"
+                type="button"
+                data-video-toggle
+                aria-label="Pause animated desktop preview"
+                hidden
+              >
+                <span class="video-toggle__play"><Icon name="play" size={18} /></span>
+                <span class="video-toggle__pause"><Icon name="pause" size={18} /></span>
+              </button>
+            </div>
+            <div class="hero__fade" data-hero-fade aria-hidden="true"></div>
+          </figure>
+        </div>
       </div>
     </section>
 

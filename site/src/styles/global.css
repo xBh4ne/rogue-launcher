@@ -535,13 +535,17 @@ summary {
   line-height: 1.5;
 }
 
-.hero__preview {
-  position: relative;
+.hero__stage {
   max-width: 1120px;
   margin: clamp(36px, 5vw, 56px) auto 0;
+}
+
+.hero__preview {
+  position: relative;
+  margin: 0;
   overflow: hidden;
   background: var(--surface);
-  border-radius: 24px;
+  border-radius: 12px;
   box-shadow: var(--shadow-card);
 }
 
@@ -560,8 +564,12 @@ summary {
   opacity: 0;
 }
 
-.hero__preview.is-motion .hero__media video {
+.hero__preview.is-motion {
   will-change: transform;
+}
+
+.hero__preview.is-motion .hero__fade {
+  will-change: opacity;
 }
 
 .shot-card {
@@ -645,20 +653,6 @@ summary {
 
 .video-shell.is-playing .video-toggle__pause {
   display: inline-flex;
-}
-
-/* Scroll reveals are added by main.ts only for elements below the viewport. */
-.motion-reveal {
-  opacity: 0;
-  transform: translate3d(0, 20px, 0);
-}
-
-.motion-reveal.is-revealed {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 0.65s var(--ease-out) var(--reveal-delay, 0ms),
-    transform 0.65s var(--ease-out) var(--reveal-delay, 0ms);
 }
 
 .sources-bar {
@@ -1706,7 +1700,7 @@ kbd {
   }
 
   .hero__preview {
-    border-radius: 20px;
+    border-radius: 10px;
   }
 
   .section-head h2,
@@ -1791,9 +1785,8 @@ kbd {
 }
 
 @media (max-width: 620px) {
-  .hero__preview {
+  .hero__stage {
     margin-top: 30px;
-    border-radius: 16px;
   }
 
   .keymap {
