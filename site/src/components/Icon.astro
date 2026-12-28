@@ -2,8 +2,10 @@
 interface Props {
   name:
     | 'download'
+    | 'arrow-left'
     | 'arrow-right'
     | 'arrow-up'
+    | 'expand'
     | 'play'
     | 'pause'
     | 'copy'
@@ -40,10 +42,24 @@ const { name, class: className = '', size = 20 } = Astro.props;
       <path d="M4.5 20h15" />
     </>
   )}
+  {name === 'arrow-left' && (
+    <>
+      <path d="M19.5 12H5" />
+      <path d="m10.5 6.5-5.5 5.5 5.5 5.5" />
+    </>
+  )}
   {name === 'arrow-right' && (
     <>
       <path d="M4.5 12h14.5" />
       <path d="m13.5 6.5 5.5 5.5-5.5 5.5" />
+    </>
+  )}
+  {name === 'expand' && (
+    <>
+      <path d="M9 4.5H4.5V9" />
+      <path d="M15 4.5h4.5V9" />
+      <path d="M15 19.5h4.5V15" />
+      <path d="M9 19.5H4.5V15" />
     </>
   )}
   {name === 'arrow-up' && (

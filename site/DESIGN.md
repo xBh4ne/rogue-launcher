@@ -33,22 +33,38 @@ measure capped near 65ch. Code uses the system monospace stack.
 ## Layout and motion
 
 1180px content wrap, fluid gutter, centered hero copy above a wide desktop
-preview that peeks from below a gradient fade, asymmetric split section
-headers, hairline dividers. Motion is restrained and handled by the bundled
-Motion library (`motion`): the hero fade and a small un-scaled vertical
-parallax shift follow page scroll, content blocks fade and rise in once via
-`inView` + `animate`, plus the video play/pause control, a 240ms panel fade on
-tab change, and micro transitions on controls. The hero screenshot keeps its
-original uncropped 16:9 frame with only a restrained 12px window corner radius
-(10px on small screens). All scroll effects are progressive enhancement added
-by JavaScript; without JavaScript or with `prefers-reduced-motion: reduce` all
-content is visible immediately.
+preview (up to 1400px wide, 16:9) that peeks from below a gradient fade and a
+soft lavender light from below with subtle animated rays. Asymmetric split
+section headers, hairline dividers. Motion is handled by the bundled Motion
+library (`motion`): the hero copy enters with a short stagger, the hero fade
+and an un-scaled vertical parallax shift follow page scroll, content blocks
+fade, rise and (on media cards) settle from a slight scale once via `inView` +
+`animate`, plus the video controls, a 240ms panel fade on tab change, and
+micro transitions on controls.
+
+Every screenshot keeps the original uncropped 16:9 frame as a real window,
+with a restrained `--window-radius` of 12px (10px on small screens) on the
+hero, screenshot cards and viewer. All screenshots open in a fullscreen
+dialog lightbox at their original source resolution (1600×900 JPEG, loaded
+only on demand) with a visible Back button, previous/next controls, counter,
+keyboard navigation (arrows, Home/End, Esc, Backspace), browser Back handling,
+touch swipe and focus restore. Without JavaScript, triggers are plain links
+that open the original image in a new tab.
+
+All scroll and viewer effects are progressive enhancement added by JavaScript;
+without JavaScript or with `prefers-reduced-motion: reduce` all content is
+visible immediately and animations are disabled.
 
 ## Components
 
 - Buttons: pill-shaped, 44px minimum target, 52px large, primary/ghost/ink/
   outline-ink variants.
-- Cards: screenshot cards without caption strips; no nested cards.
+- Cards: screenshot cards without caption strips; no nested cards; each
+  screenshot is a link-trigger with a small expand hint and opens the
+  fullscreen original-resolution lightbox.
+- Lightbox: native modal `<dialog>` filling the viewport, top bar with Back,
+  label and counter, floating previous/next pills, original JPEG or desktop
+  video loop, reduced-motion and no-JS fallbacks.
 - Tabs: pill tablists that are hidden without JavaScript; all panels remain
   readable as a stacked list when JS is unavailable.
 - Code blocks: dark inset panel with copy button that appears only with JS.

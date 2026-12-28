@@ -6,12 +6,19 @@ import SourceIcon from '../components/SourceIcon.astro';
 
 import icon from '../assets/brand/icon.png';
 import coverManager from '../assets/screenshots/desktop-cover-manager.jpg';
+import coverManagerFull from '../assets/screenshots/desktop-cover-manager.jpg?url';
 import preferences from '../assets/screenshots/desktop-preferences.jpg';
+import preferencesFull from '../assets/screenshots/desktop-preferences.jpg?url';
 import bpHome from '../assets/screenshots/big-picture-home.jpg';
+import bpHomeFull from '../assets/screenshots/big-picture-home.jpg?url';
 import bpLibrary from '../assets/screenshots/big-picture-library.jpg';
+import bpLibraryFull from '../assets/screenshots/big-picture-library.jpg?url';
 import bpDetail from '../assets/screenshots/big-picture-detail.jpg';
+import bpDetailFull from '../assets/screenshots/big-picture-detail.jpg?url';
 import bpSearch from '../assets/screenshots/big-picture-search.jpg';
+import bpSearchFull from '../assets/screenshots/big-picture-search.jpg?url';
 import bpSettings from '../assets/screenshots/big-picture-settings.jpg';
+import bpSettingsFull from '../assets/screenshots/big-picture-settings.jpg?url';
 
 const rawBase = import.meta.env.BASE_URL;
 const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
@@ -41,6 +48,7 @@ const bpScreens = [
     id: 'home',
     label: 'Home',
     image: bpHome,
+    full: bpHomeFull,
     alt: 'Rogue Launcher Big Picture Home screen with Cyberpunk 2077 hero artwork, title logo, a Play button and a horizontal rail of game icons.',
     heading: 'Home',
     text: 'Recently played games on a hero rail. The backdrop and palette follow your selection.',
@@ -49,6 +57,7 @@ const bpScreens = [
     id: 'library',
     label: 'Library',
     image: bpLibrary,
+    full: bpLibraryFull,
     alt: 'Rogue Launcher Big Picture Library screen with source filter chips above a full-width grid of game covers.',
     heading: 'Library',
     text: 'The same library as a virtualized grid, with source filters and controller tabs.',
@@ -57,6 +66,7 @@ const bpScreens = [
     id: 'detail',
     label: 'Detail',
     image: bpDetail,
+    full: bpDetailFull,
     alt: 'Rogue Launcher Big Picture Detail screen for Assassin’s Creed Black Flag Resynced with a large hero image, title logo, GIOCA button and cover.',
     heading: 'Detail',
     text: 'Artwork, title logo and a Play pill over a palette pulled from the cover.',
@@ -65,6 +75,7 @@ const bpScreens = [
     id: 'search',
     label: 'Search',
     image: bpSearch,
+    full: bpSearchFull,
     alt: 'Rogue Launcher Big Picture Search overlay with a live result rail above an on-screen keyboard.',
     heading: 'Search',
     text: 'Live results and an on-screen keyboard for typing with a controller.',
@@ -73,10 +84,27 @@ const bpScreens = [
     id: 'settings',
     label: 'Settings',
     image: bpSettings,
+    full: bpSettingsFull,
     alt: 'Rogue Launcher Big Picture Settings screen with category cards on the left and controller-friendly settings rows on the right.',
     heading: 'Settings',
     text: 'A two-pane settings page built for D-pad navigation.',
   },
+];
+
+const heroRays = [
+  { angle: -56, width: 0.7, opacity: 0.34 },
+  { angle: -44, width: 1.05, opacity: 0.46 },
+  { angle: -33, width: 0.78, opacity: 0.4 },
+  { angle: -23, width: 1.35, opacity: 0.55 },
+  { angle: -14, width: 0.9, opacity: 0.45 },
+  { angle: -7, width: 1.18, opacity: 0.6 },
+  { angle: 0, width: 1.72, opacity: 0.72 },
+  { angle: 7, width: 1.18, opacity: 0.6 },
+  { angle: 14, width: 0.9, opacity: 0.45 },
+  { angle: 23, width: 1.35, opacity: 0.55 },
+  { angle: 33, width: 0.78, opacity: 0.4 },
+  { angle: 44, width: 1.05, opacity: 0.46 },
+  { angle: 56, width: 0.7, opacity: 0.34 },
 ];
 
 const routes = [
@@ -266,6 +294,31 @@ const jsonLd = JSON.stringify({
 
   <main id="main">
     <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="hero__light" aria-hidden="true">
+        <svg class="hero__rays" viewBox="0 0 1400 760" preserveAspectRatio="xMidYMax slice" focusable="false">
+          <defs>
+            <linearGradient id="hero-ray-fill" x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0" stop-color="#efe8ff" stop-opacity="0.72" />
+              <stop offset="0.35" stop-color="#d2c2ff" stop-opacity="0.42" />
+              <stop offset="0.7" stop-color="#b69dff" stop-opacity="0.14" />
+              <stop offset="1" stop-color="#a98bf5" stop-opacity="0" />
+            </linearGradient>
+            <filter id="hero-ray-blur" x="-25%" y="-25%" width="150%" height="150%">
+              <feGaussianBlur stdDeviation="16" />
+            </filter>
+          </defs>
+          <g transform="translate(700 760)" filter="url(#hero-ray-blur)" fill="url(#hero-ray-fill)">
+            {heroRays.map((ray) => (
+              <path
+                d="M -12 0 L 12 0 L 150 -900 L 34 -900 Z"
+                opacity={ray.opacity}
+                transform={`rotate(${ray.angle}) scale(${ray.width} 1)`}
+              />
+            ))}
+          </g>
+        </svg>
+      </div>
+
       <div class="wrap">
         <div class="hero__copy">
           <h1 id="hero-title">Every game,<br /><span>one quiet launcher.</span></h1>
@@ -290,39 +343,53 @@ const jsonLd = JSON.stringify({
         </div>
       </div>
 
-      <div class="wrap">
-        <div class="hero__stage" data-hero-stage>
-          <figure class="hero__preview">
-            <div class="video-shell hero__media">
-              <video
-                id="grid-video"
-                role="img"
-                width="960"
-                height="540"
-                muted
-                loop
-                playsinline
-                preload="metadata"
-                poster={`${base}media/desktop-grid-poster.jpg`}
-                aria-label="Rogue Launcher desktop view: a category sidebar beside a grid of animated game covers for Cyberpunk 2077, R.E.P.O., Balatro, Hollow Knight and more."
-              >
-                <source src={`${base}media/desktop-grid.webm`} type="video/webm" />
-                <source src={`${base}media/desktop-grid.mp4`} type="video/mp4" />
-              </video>
-              <button
-                class="video-toggle"
-                type="button"
-                data-video-toggle
-                aria-label="Pause animated desktop preview"
-                hidden
-              >
-                <span class="video-toggle__play"><Icon name="play" size={18} /></span>
-                <span class="video-toggle__pause"><Icon name="pause" size={18} /></span>
-              </button>
-            </div>
-            <div class="hero__fade" data-hero-fade aria-hidden="true"></div>
-          </figure>
-        </div>
+      <div class="hero__stage" data-hero-stage>
+        <figure class="hero__preview">
+          <div class="video-shell hero__media">
+            <video
+              id="grid-video"
+              role="img"
+              width="960"
+              height="540"
+              muted
+              loop
+              playsinline
+              preload="metadata"
+              poster={`${base}media/desktop-grid-poster.jpg`}
+              aria-label="Rogue Launcher desktop view: a category sidebar beside a grid of animated game covers for Cyberpunk 2077, R.E.P.O., Balatro, Hollow Knight and more."
+            >
+              <source src={`${base}media/desktop-grid.webm`} type="video/webm" />
+              <source src={`${base}media/desktop-grid.mp4`} type="video/mp4" />
+            </video>
+            <button
+              class="video-toggle"
+              type="button"
+              data-video-toggle
+              data-hero-control
+              aria-label="Pause animated desktop preview"
+              hidden
+            >
+              <span class="video-toggle__play"><Icon name="play" size={18} /></span>
+              <span class="video-toggle__pause"><Icon name="pause" size={18} /></span>
+            </button>
+          </div>
+          <div class="hero__fade" data-hero-fade aria-hidden="true"></div>
+          <a
+            class="hero__expand"
+            href={`${base}media/desktop-grid-poster.jpg`}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-lightbox-trigger
+            data-lightbox-type="video"
+            data-lightbox-poster={`${base}media/desktop-grid-poster.jpg`}
+            data-lightbox-webm={`${base}media/desktop-grid.webm`}
+            data-lightbox-mp4={`${base}media/desktop-grid.mp4`}
+            data-lightbox-label="Desktop preview"
+            aria-label="View desktop preview fullscreen"
+          >
+            <Icon name="expand" size={18} />
+          </a>
+        </figure>
       </div>
     </section>
 
@@ -348,14 +415,26 @@ const jsonLd = JSON.stringify({
 
         <div class="desktop__showcase">
           <figure class="shot-card" data-reveal>
-            <Picture
-              src={coverManager}
-              formats={['avif', 'webp']}
-              widths={[640, 960, 1280, 1600]}
-              sizes="(max-width: 920px) calc(100vw - 48px), 760px"
-              alt="Rogue Launcher Cover manager open over the desktop grid, showing static and animated Stardew Valley covers, provider options and local artwork slots."
-              loading="lazy"
-            />
+            <a
+              class="lightbox-trigger"
+              href={coverManagerFull}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-lightbox-trigger
+              data-lightbox-src={coverManagerFull}
+              data-lightbox-label="Desktop · Cover manager"
+              aria-label="View cover manager screenshot fullscreen"
+            >
+              <Picture
+                src={coverManager}
+                formats={['avif', 'webp']}
+                widths={[640, 960, 1280, 1600]}
+                sizes="(max-width: 920px) calc(100vw - 48px), 760px"
+                alt="Rogue Launcher Cover manager open over the desktop grid, showing static and animated Stardew Valley covers, provider options and local artwork slots."
+                loading="lazy"
+              />
+              <span class="lightbox-trigger__hint" aria-hidden="true"><Icon name="expand" size={16} /></span>
+            </a>
           </figure>
 
           <div class="desktop__notes">
@@ -383,14 +462,26 @@ const jsonLd = JSON.stringify({
 
         <div class="desktop__strip">
           <figure class="shot-card" data-reveal>
-            <Picture
-              src={preferences}
-              formats={['avif', 'webp']}
-              widths={[640, 960, 1280, 1600]}
-              sizes="(max-width: 900px) calc(100vw - 48px), 680px"
-              alt="Rogue Launcher Preferences dialog showing Global Proton selection, environment variables, local game folders, prefix folder and Windows components."
-              loading="lazy"
-            />
+            <a
+              class="lightbox-trigger"
+              href={preferencesFull}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-lightbox-trigger
+              data-lightbox-src={preferencesFull}
+              data-lightbox-label="Desktop · Preferences"
+              aria-label="View preferences screenshot fullscreen"
+            >
+              <Picture
+                src={preferences}
+                formats={['avif', 'webp']}
+                widths={[640, 960, 1280, 1600]}
+                sizes="(max-width: 900px) calc(100vw - 48px), 680px"
+                alt="Rogue Launcher Preferences dialog showing Global Proton selection, environment variables, local game folders, prefix folder and Windows components."
+                loading="lazy"
+              />
+              <span class="lightbox-trigger__hint" aria-hidden="true"><Icon name="expand" size={16} /></span>
+            </a>
           </figure>
 
           <div class="desktop__extra" data-reveal>
@@ -455,14 +546,26 @@ const jsonLd = JSON.stringify({
                 tabindex="0"
               >
                 <figure class="bp-figure">
-                  <Picture
-                    src={screen.image}
-                    formats={['avif', 'webp']}
-                    widths={[640, 960, 1280, 1600]}
-                    sizes="(max-width: 920px) calc(100vw - 48px), 840px"
-                    alt={screen.alt}
-                    loading="lazy"
-                  />
+                  <a
+                    class="lightbox-trigger"
+                    href={screen.full}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-lightbox-trigger
+                    data-lightbox-src={screen.full}
+                    data-lightbox-label={`Big Picture · ${screen.label}`}
+                    aria-label={`View Big Picture ${screen.label} screenshot fullscreen`}
+                  >
+                    <Picture
+                      src={screen.image}
+                      formats={['avif', 'webp']}
+                      widths={[640, 960, 1280, 1600]}
+                      sizes="(max-width: 920px) calc(100vw - 48px), 840px"
+                      alt={screen.alt}
+                      loading="lazy"
+                    />
+                    <span class="lightbox-trigger__hint" aria-hidden="true"><Icon name="expand" size={16} /></span>
+                  </a>
                 </figure>
                 <div class="bp-copy">
                   <h3>{screen.heading}</h3>
@@ -883,6 +986,40 @@ cd rogue-launcher
       </div>
     </section>
   </main>
+
+  <dialog class="lightbox" id="lightbox" aria-label="Image viewer">
+    <div class="lightbox__bar">
+      <button class="btn btn--ghost btn--sm lightbox__back" type="button" data-lightbox-close>
+        <Icon name="arrow-left" size={18} />
+        <span>Back</span>
+      </button>
+      <p class="lightbox__title" data-lightbox-title></p>
+      <p class="lightbox__count" data-lightbox-count aria-live="polite"></p>
+    </div>
+    <div class="lightbox__stage" data-lightbox-stage>
+      <button class="lightbox__nav lightbox__nav--prev" type="button" data-lightbox-prev aria-label="Previous image">
+        <Icon name="arrow-left" size={20} />
+      </button>
+      <figure class="lightbox__figure">
+        <img class="lightbox__img" data-lightbox-img src={`${base}icon-16.png`} alt="" decoding="async" />
+        <video
+          class="lightbox__video"
+          data-lightbox-video
+          width="960"
+          height="540"
+          controls
+          muted
+          loop
+          playsinline
+          preload="metadata"
+          hidden
+        ></video>
+      </figure>
+      <button class="lightbox__nav lightbox__nav--next" type="button" data-lightbox-next aria-label="Next image">
+        <Icon name="arrow-right" size={20} />
+      </button>
+    </div>
+  </dialog>
 
   <footer class="site-footer">
     <div class="wrap">

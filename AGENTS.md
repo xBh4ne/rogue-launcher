@@ -116,9 +116,10 @@ accounts, no logins, no game installation/update management.
   `.github/workflows/pages.yml`. It reuses the launcher icon, bundled Google
   Sans and real screenshots; product facts come from `README.md` and `AUDIT.md`
   with no invented claims. Primary download links and the FAQ work without
-  JavaScript; JS only enhances tabs, copy buttons, the grid video and
-  latest-release metadata. `site/PRODUCT.md` and `site/DESIGN.md` document the
-  site surface and design tokens.
+  JavaScript; JS enhances tabs, copy buttons, the grid video, latest-release
+  metadata, Motion-powered hero/scroll reveals and a fullscreen original-image
+  lightbox (Back/Esc/browser back, arrows, focus restore). `site/PRODUCT.md`
+  and `site/DESIGN.md` document the site surface and design tokens.
 - State lives in XDG dirs; see `AppDirs` in core. JSON files are written
   atomically; settings file is private.
 - Game ids are stable (`steam:<appid>`, `epic:<ns>:<item>`, `local:<folder hash>`).

@@ -349,10 +349,14 @@ function initReveals(): void {
           )
         : [];
       const order = Math.max(0, siblings.indexOf(item));
-      const delay = Math.min(order, 3) * 0.055;
+      const delay = Math.min(order, 4) * 0.065;
+      const visual = item.matches('.shot-card, .bp-figure, .download-card, .tabset');
+      const travel = visual ? 32 : 24;
 
       item.style.opacity = '0';
-      item.style.transform = 'translate3d(0, 18px, 0)';
+      item.style.transform = visual
+        ? `translate3d(0, ${travel}px, 0) scale(0.975)`
+        : `translate3d(0, ${travel}px, 0)`;
 
       let shown = false;
       const stop = inView(
@@ -361,11 +365,14 @@ function initReveals(): void {
           if (shown) return;
           shown = true;
           stop();
-          const animation = animate(
-            item,
-            { opacity: [0, 1], y: [18, 0] },
-            { duration: 0.65, ease: [0.16, 1, 0.3, 1], delay },
-          );
+          const options = {
+            duration: visual ? 0.78 : 0.74,
+            ease: [0.16, 1, 0.3, 1] as [number, number, number, number],
+            delay,
+          };
+          const animation = visual
+            ? animate(item, { opacity: [0, 1], y: [travel, 0], scale: [0.975, 1] }, options)
+            : animate(item, { opacity: [0, 1], y: [travel, 0] }, options);
           animations.add(animation);
           animation.then(() => {
             animations.delete(animation);
@@ -386,6 +393,33 @@ function initReveals(): void {
   });
 }
 
+function initHeroIntro(): void {
+  const copy = document.querySelector<HTMLElement>('.hero__copy');
+  if (!copy) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+  const parts = [
+    copy.querySelector('h1'),
+    copy.querySelector('.hero__lead'),
+    copy.querySelector('.hero__actions'),
+    copy.querySelector('.hero__meta'),
+  ].filter((part): part is HTMLElement => part instanceof HTMLElement);
+
+  parts.forEach((part, index) => {
+    part.style.opacity = '0';
+    part.style.transform = 'translate3d(0, 20px, 0)';
+    const animation = animate(
+      part,
+      { opacity: [0, 1], y: [20, 0] },
+      { duration: 0.7, ease: [0.16, 1, 0.3, 1], delay: 0.04 + index * 0.07 },
+    );
+    animation.then(() => {
+      part.style.opacity = '';
+      part.style.transform = '';
+    });
+  });
+}
+
 function initHeroMotion(): void {
   const stage = document.querySelector<HTMLElement>('[data-hero-stage]');
   const preview = stage?.querySelector<HTMLElement>('.hero__preview');
@@ -393,7 +427,7 @@ function initHeroMotion(): void {
   if (!stage || !preview || !fade) return;
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const toggle = preview.querySelector<HTMLButtonElement>('[data-video-toggle]');
+  const controls = Array.from(preview.querySelectorAll<HTMLElement>('[data-hero-control]'));
   let cleanups: Array<() => void> = [];
   let resizeTimer = 0;
 
@@ -403,10 +437,11 @@ function initHeroMotion(): void {
     preview.classList.remove('is-motion');
     preview.style.transform = '';
     fade.style.opacity = '';
-    if (toggle) {
-      toggle.style.opacity = '';
-      toggle.style.pointerEvents = '';
-    }
+    controls.forEach((control) => {
+      control.style.opacity = '';
+      control.style.pointerEvents = '';
+      control.style.visibility = '';
+    });
   };
 
   const setup = (): void => {
@@ -416,35 +451,43 @@ function initHeroMotion(): void {
     const viewport = window.innerHeight || 1;
     const stageTop = stage.getBoundingClientRect().top + window.scrollY;
     const start = Math.min(92, Math.max(0, (stageTop / viewport) * 100));
-    const offset: [`start ${number}%`, 'start 0%'] = [
-      `start ${Number(start.toFixed(2))}%`,
-      'start 0%',
-    ];
+    const startLabel = `start ${Number(start.toFixed(2))}%` as const;
+    const revealOffset: [`start ${number}%`, 'start 0%'] = [startLabel, 'start 0%'];
+    const parallaxOffset: [`start ${number}%`, 'end start'] = [startLabel, 'end start'];
 
     preview.classList.add('is-motion');
     fade.style.opacity = '1';
-    preview.style.transform = 'translate3d(0, 14px, 0)';
+    controls.forEach((control) => {
+      control.style.opacity = '0';
+      control.style.pointerEvents = 'none';
+      control.style.visibility = 'hidden';
+    });
 
     const fadeAnimation = animate(fade, { opacity: [1, 0] }, { ease: 'linear' });
-    const shiftAnimation = animate(preview, { y: [14, -14] }, { ease: 'linear' });
-    cleanups.push(scroll(fadeAnimation, { target: stage, offset }));
-    cleanups.push(scroll(shiftAnimation, { target: stage, offset }));
+    const shiftAnimation = animate(preview, { y: [0, -84] }, { ease: 'linear' });
+    cleanups.push(scroll(fadeAnimation, { target: stage, offset: revealOffset }));
+    cleanups.push(scroll(shiftAnimation, { target: stage, offset: parallaxOffset }));
     cleanups.push(() => fadeAnimation.stop());
     cleanups.push(() => shiftAnimation.stop());
 
-    if (toggle) {
-      const toggleAnimation = animate(toggle, { opacity: [0, 1] }, { ease: 'linear' });
-      cleanups.push(scroll(toggleAnimation, { target: stage, offset }));
-      cleanups.push(() => toggleAnimation.stop());
-      cleanups.push(
-        scroll(
-          (progress) => {
-            toggle.style.pointerEvents = progress > 0.45 ? '' : 'none';
-          },
-          { target: stage, offset },
-        ),
-      );
-    }
+    controls.forEach((control) => {
+      const controlAnimation = animate(control, { opacity: [0, 1] }, { ease: 'linear' });
+      cleanups.push(scroll(controlAnimation, { target: stage, offset: revealOffset }));
+      cleanups.push(() => controlAnimation.stop());
+    });
+
+    cleanups.push(
+      scroll(
+        (progress) => {
+          const interactive = progress > 0.45;
+          controls.forEach((control) => {
+            control.style.pointerEvents = interactive ? '' : 'none';
+            control.style.visibility = interactive ? '' : 'hidden';
+          });
+        },
+        { target: stage, offset: revealOffset },
+      ),
+    );
   };
 
   setup();
@@ -460,6 +503,260 @@ function initHeroMotion(): void {
     () => {
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(setup, 150);
+    },
+    { passive: true },
+  );
+}
+
+interface LightboxItem {
+  type: 'image' | 'video';
+  src: string;
+  poster?: string;
+  webm?: string;
+  mp4?: string;
+  alt: string;
+  label: string;
+}
+
+function initLightbox(): void {
+  const dialog = document.getElementById('lightbox');
+  if (!(dialog instanceof HTMLDialogElement)) return;
+  const image = dialog.querySelector<HTMLImageElement>('[data-lightbox-img]');
+  const video = dialog.querySelector<HTMLVideoElement>('[data-lightbox-video]');
+  const title = dialog.querySelector<HTMLElement>('[data-lightbox-title]');
+  const count = dialog.querySelector<HTMLElement>('[data-lightbox-count]');
+  const stage = dialog.querySelector<HTMLElement>('[data-lightbox-stage]');
+  const backButton = dialog.querySelector<HTMLButtonElement>('[data-lightbox-close]');
+  const prevButton = dialog.querySelector<HTMLButtonElement>('[data-lightbox-prev]');
+  const nextButton = dialog.querySelector<HTMLButtonElement>('[data-lightbox-next]');
+  const triggers = Array.from(document.querySelectorAll<HTMLAnchorElement>('[data-lightbox-trigger]'));
+  if (!image || !video || !title || !count || !stage || !backButton || !prevButton || !nextButton) {
+    return;
+  }
+  if (!triggers.length) return;
+
+  const items: LightboxItem[] = triggers.map((trigger) => {
+    const innerImage = trigger.querySelector<HTMLImageElement>('img');
+    const type = trigger.dataset.lightboxType === 'video' ? 'video' : 'image';
+    return {
+      type,
+      src: trigger.dataset.lightboxSrc || trigger.getAttribute('href') || innerImage?.src || '',
+      poster: trigger.dataset.lightboxPoster,
+      webm: trigger.dataset.lightboxWebm,
+      mp4: trigger.dataset.lightboxMp4,
+      alt: trigger.dataset.lightboxAlt || innerImage?.alt || trigger.getAttribute('aria-label') || '',
+      label:
+        trigger.dataset.lightboxLabel ||
+        innerImage?.alt ||
+        trigger.getAttribute('aria-label') ||
+        'Image',
+    };
+  });
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let current = -1;
+  let lastTrigger: HTMLElement | null = null;
+  let pushedHistory = false;
+
+  const animateMedia = (media: HTMLElement, index: number): void => {
+    if (reduceMotion.matches) {
+      media.style.opacity = '';
+      media.style.transform = '';
+      return;
+    }
+    const animation = animate(
+      media,
+      { opacity: [0, 1], y: [14, 0], scale: [0.985, 1] },
+      { duration: 0.42, ease: [0.16, 1, 0.3, 1] },
+    );
+    animation.then(() => {
+      if (current === index) {
+        media.style.opacity = '';
+        media.style.transform = '';
+      }
+    });
+  };
+
+  const show = (index: number): void => {
+    const next = ((index % items.length) + items.length) % items.length;
+    const item = items[next];
+    current = next;
+
+    title.textContent = item.label;
+    count.textContent = `${next + 1} / ${items.length}`;
+    image.style.opacity = '';
+    image.style.transform = '';
+    video.style.opacity = '';
+    video.style.transform = '';
+
+    if (item.type === 'video') {
+      image.hidden = true;
+      video.hidden = false;
+      video.poster = item.poster ?? '';
+      const key = `${item.webm ?? ''}|${item.mp4 ?? ''}`;
+      if (video.dataset.key !== key) {
+        video.pause();
+        video.replaceChildren();
+        if (item.webm) {
+          const source = document.createElement('source');
+          source.src = item.webm;
+          source.type = 'video/webm';
+          video.append(source);
+        }
+        if (item.mp4) {
+          const source = document.createElement('source');
+          source.src = item.mp4;
+          source.type = 'video/mp4';
+          video.append(source);
+        }
+        video.dataset.key = key;
+        video.load();
+      }
+      video.currentTime = 0;
+      video.play().catch(() => {
+        /* Autoplay can be rejected; the poster and controls remain. */
+      });
+      animateMedia(video, next);
+      return;
+    }
+
+    video.pause();
+    video.hidden = true;
+    image.hidden = false;
+    image.alt = item.alt;
+    if (!reduceMotion.matches) {
+      image.style.opacity = '0';
+      image.style.transform = 'translate3d(0, 14px, 0) scale(0.985)';
+    }
+    image.src = item.src;
+    const revealImage = (): void => {
+      if (current !== next || !dialog.open) return;
+      animateMedia(image, next);
+    };
+    image.decode().then(revealImage).catch(revealImage);
+  };
+
+  const close = (fromHistory = false): void => {
+    if (!dialog.open) return;
+    video.pause();
+    dialog.close();
+    document.documentElement.classList.remove('lightbox-open');
+    if (!fromHistory && pushedHistory) {
+      pushedHistory = false;
+      history.back();
+    } else {
+      pushedHistory = false;
+    }
+    const trigger = lastTrigger;
+    lastTrigger = null;
+    if (trigger) {
+      window.requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+    }
+  };
+
+  const open = (index: number, opener?: HTMLElement | null): void => {
+    if (dialog.open) {
+      show(index);
+      return;
+    }
+    lastTrigger = opener ?? null;
+    dialog.showModal();
+    document.documentElement.classList.add('lightbox-open');
+    const state =
+      typeof history.state === 'object' && history.state ? history.state : {};
+    history.pushState({ ...state, lightbox: true }, '');
+    pushedHistory = true;
+    show(index);
+    backButton.focus({ preventScroll: true });
+  };
+
+  triggers.forEach((trigger, index) => {
+    trigger.addEventListener('click', (event) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      event.preventDefault();
+      open(index, trigger);
+    });
+  });
+
+  const heroPreview = document.querySelector<HTMLElement>('.hero__preview');
+  const heroTrigger = heroPreview?.querySelector<HTMLAnchorElement>('.hero__expand');
+  if (heroPreview && heroTrigger) {
+    const heroIndex = triggers.indexOf(heroTrigger);
+    heroPreview.addEventListener('click', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest('button, a')) return;
+      if (heroIndex >= 0) open(heroIndex, heroTrigger);
+    });
+  }
+
+  backButton.addEventListener('click', () => close(false));
+  prevButton.addEventListener('click', () => show(current - 1));
+  nextButton.addEventListener('click', () => show(current + 1));
+  stage.addEventListener('click', (event) => {
+    if (event.target === stage) close(false);
+  });
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    close(false);
+  });
+  dialog.addEventListener('close', () => {
+    document.documentElement.classList.remove('lightbox-open');
+  });
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      show(current + 1);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      show(current - 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      show(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      show(items.length - 1);
+    } else if (event.key === 'Backspace') {
+      event.preventDefault();
+      close(false);
+    }
+  });
+
+  window.addEventListener('popstate', () => {
+    if (dialog.open) close(true);
+  });
+
+  let touchX = 0;
+  let touchY = 0;
+  stage.addEventListener(
+    'touchstart',
+    (event) => {
+      if (event.touches.length !== 1) return;
+      touchX = event.touches[0].clientX;
+      touchY = event.touches[0].clientY;
+    },
+    { passive: true },
+  );
+  stage.addEventListener(
+    'touchend',
+    (event) => {
+      const touch = event.changedTouches[0];
+      if (!touch) return;
+      const dx = touch.clientX - touchX;
+      const dy = touch.clientY - touchY;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
+        show(current + (dx < 0 ? 1 : -1));
+      } else if (dy > 80 && Math.abs(dy) > Math.abs(dx)) {
+        close(false);
+      }
     },
     { passive: true },
   );
@@ -507,8 +804,10 @@ function initMobileMenu(): void {
 function init(): void {
   initTabs();
   initVideo();
+  initHeroIntro();
   initHeroMotion();
   initReveals();
+  initLightbox();
   initCopyButtons();
   initMobileMenu();
   document.documentElement.classList.add('enhanced');
