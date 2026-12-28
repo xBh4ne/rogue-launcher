@@ -627,6 +627,7 @@ summary {
   z-index: 1;
   width: min(1400px, calc(100% - 2 * clamp(10px, 2vw, 24px)));
   margin: clamp(30px, 4.5vw, 48px) auto calc(-1 * var(--hero-overlap));
+  perspective: 2400px;
 }
 
 .hero__preview {
