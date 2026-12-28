@@ -111,7 +111,9 @@ animations are disabled.
   desktop with its full artwork visible; below 760px it moves below the footer
   content, centred and still fully visible. Its base sits flush against the
   bottom edge of the page with no gap. Served as a lazy AVIF/WebP picture and
-  hidden from assistive technology.
+  hidden from assistive technology. The artwork is converted to grayscale and
+  recolored with the site palette, from `--surface` through `--accent-ink`,
+  `--accent-strong` and `--accent` to `--text`.
 - Performance: stylesheet inlined, LCP poster preloaded with
   `fetchpriority="high"`, icons served through Astro `<Picture>`, and release
   metadata refreshed only on download intent (keeps Lighthouse
