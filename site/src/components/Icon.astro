@@ -6,6 +6,10 @@ interface Props {
     | 'arrow-right'
     | 'arrow-up'
     | 'expand'
+    | 'timer'
+    | 'moon'
+    | 'package'
+    | 'shield'
     | 'play'
     | 'pause'
     | 'copy'
@@ -105,5 +109,31 @@ const { name, class: className = '', size = 20 } = Astro.props;
   )}
   {name === 'folder' && (
     <path d="M3.5 7.5a2 2 0 0 1 2-2h3.4l2 2.2h7.6a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7.5Z" />
+  )}
+  {name === 'timer' && (
+    <>
+      <circle cx="12" cy="13.5" r="7.5" />
+      <path d="M12 9.5v4l2.5 1.8" />
+      <path d="M9.5 3h5" />
+      <path d="M12 3v3" />
+      <path d="m18.5 6.5 1.5-1.5" />
+    </>
+  )}
+  {name === 'moon' && (
+    <path d="M20.5 14.2A8.7 8.7 0 0 1 9.8 3.5a8.7 8.7 0 1 0 10.7 10.7Z" />
+  )}
+  {name === 'package' && (
+    <>
+      <path d="m12 3 8 4.4v9.2L12 21l-8-4.4V7.4L12 3Z" />
+      <path d="m4.4 7.6 7.6 4.3 7.6-4.3" />
+      <path d="M12 12v9" />
+      <path d="m8 5.2 8 4.5" />
+    </>
+  )}
+  {name === 'shield' && (
+    <>
+      <path d="M12 3 5 6v5.2c0 4.4 2.9 7.4 7 8.8 4.1-1.4 7-4.4 7-8.8V6l-7-3Z" />
+      <path d="m9.2 12.2 2 2 3.8-4" />
+    </>
   )}
 </svg>

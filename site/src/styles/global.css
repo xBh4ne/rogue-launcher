@@ -1269,14 +1269,17 @@ kbd {
 }
 
 .perf-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   min-width: 0;
   padding: clamp(20px, 2.6vw, 30px);
+  overflow: hidden;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 18px;
+  isolation: isolate;
 }
 
 .perf-card--lead {
@@ -1287,6 +1290,51 @@ kbd {
   background:
     radial-gradient(circle at 100% 100%, rgba(199, 181, 255, 0.16), transparent 56%),
     var(--bg);
+}
+
+.perf-card > :not(.perf-card__art) {
+  position: relative;
+  z-index: 1;
+}
+
+.perf-card__art {
+  position: absolute;
+  right: -18px;
+  bottom: -22px;
+  z-index: 0;
+  display: block;
+  width: clamp(92px, 9.5vw, 132px);
+  color: var(--accent);
+  opacity: 0.13;
+  transform: rotate(-9deg);
+  pointer-events: none;
+}
+
+.perf-card__art svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  stroke-width: 1.25;
+}
+
+.perf-card--lead .perf-card__art {
+  right: -30px;
+  bottom: -38px;
+  width: clamp(170px, 20vw, 270px);
+  opacity: 0.11;
+  transform: rotate(-7deg);
+}
+
+.perf-card:nth-child(2) .perf-card__art {
+  transform: rotate(8deg);
+}
+
+.perf-card:nth-child(3) .perf-card__art {
+  transform: rotate(-7deg);
+}
+
+.perf-card:nth-child(4) .perf-card__art {
+  transform: rotate(10deg);
 }
 
 .perf-card__label {
@@ -2224,6 +2272,19 @@ html.lightbox-open body {
 
   .perf-card__meta {
     font-size: 0.75rem;
+  }
+
+  .perf-card__art {
+    right: -16px;
+    bottom: -18px;
+    width: 88px;
+    opacity: 0.14;
+  }
+
+  .perf-card--lead .perf-card__art {
+    right: -22px;
+    bottom: -26px;
+    width: 168px;
   }
 
   .perf-card--lead .perf-card__label {

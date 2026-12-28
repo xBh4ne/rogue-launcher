@@ -86,8 +86,11 @@ animations are disabled.
 - Performance: an asymmetric metric layout with one oversized accent lead
   card (`~60 ms` launch to window) spanning three compact cards (idle wakeups,
   release binary, accounts/telemetry/services); one short footnote links the
-  measured context and `AUDIT.md`. On small screens the lead and last cards
-  span the full width with the two middle cards side by side.
+  measured context and `AUDIT.md`. Each card carries a large, slightly
+  rotated lavender icon representing its metric (timer, moon, package, shield)
+  behind the text at low opacity, clipped by the card edge. On small screens
+  the lead and last cards span the full width with the two middle cards side
+  by side.
 - FAQ: native `<details name="faq">` accordion, no JS required.
 - Video: silent WebM/MP4 loop over a responsive AVIF/WebP poster picture,
   with reduced-motion pause; sources load after initial paint/idle or user
