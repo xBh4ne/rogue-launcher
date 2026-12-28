@@ -218,81 +218,6 @@ fn prepare_grids(response: ApiResponse<Vec<Grid>>) -> Vec<Grid> {
     grids
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encodes_search_terms() {
-        assert_eq!(crate::util::url_escape("Among Us"), "Among%20Us");
-        assert_eq!(
-            crate::util::url_escape("Hades&Hades II"),
-            "Hades%26Hades%20II"
-        );
-    }
-
-    fn asset(url: &str, thumb: &str, mime: &str) -> Asset {
-        Asset {
-            id: 1,
-            url: url.to_string(),
-            thumb: thumb.to_string(),
-            mime: mime.to_string(),
-            style: None,
-            language: None,
-            width: 0,
-            height: 0,
-        }
-    }
-
-    #[test]
-    fn ico_icons_keep_their_url_and_take_dimensions_from_the_thumbnail() {
-        let mut icon = asset(
-            "https://cdn2.steamgriddb.com/icon/abc.ico",
-            "https://cdn2.steamgriddb.com/icon/abc/32/512x512.png",
-            "image/vnd.microsoft.icon",
-        );
-        assert!(normalize_asset(&mut icon));
-        assert_eq!(icon.url, "https://cdn2.steamgriddb.com/icon/abc.ico");
-        assert_eq!((icon.width, icon.height), (512, 512));
-    }
-
-    #[test]
-    fn unsupported_urls_fall_back_to_the_thumbnail_when_possible() {
-        let mut fallback = asset(
-            "https://cdn2.steamgriddb.com/asset/file.bin",
-            "https://cdn2.steamgriddb.com/asset/thumb.png",
-            "application/octet-stream",
-        );
-        assert!(normalize_asset(&mut fallback));
-        assert_eq!(fallback.url, "https://cdn2.steamgriddb.com/asset/thumb.png");
-        assert_eq!(fallback.mime, "image/png");
-
-        let mut png = asset(
-            "https://cdn2.steamgriddb.com/icon/abc.png",
-            "https://cdn2.steamgriddb.com/icon_thumb/abc.png",
-            "image/png",
-        );
-        png.width = 256;
-        png.height = 256;
-        assert!(normalize_asset(&mut png));
-        assert_eq!(png.url, "https://cdn2.steamgriddb.com/icon/abc.png");
-
-        let mut broken = asset(
-            "https://cdn2.steamgriddb.com/asset/file.bin",
-            "https://cdn2.steamgriddb.com/asset/thumb.bin",
-            "application/octet-stream",
-        );
-        assert!(!normalize_asset(&mut broken));
-    }
-
-    #[test]
-    fn asset_queries_do_not_filter_out_ico_icons() {
-        for kind in [AssetKind::Hero, AssetKind::Logo, AssetKind::Icon] {
-            assert!(!kind.query().contains("mimes="));
-        }
-    }
-}
-
 /// SteamGridDB static asset categories used by the Big Picture home screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetKind {
@@ -453,5 +378,80 @@ impl Asset {
 
     pub fn language(&self) -> &str {
         self.language.as_deref().unwrap_or("")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_search_terms() {
+        assert_eq!(crate::util::url_escape("Among Us"), "Among%20Us");
+        assert_eq!(
+            crate::util::url_escape("Hades&Hades II"),
+            "Hades%26Hades%20II"
+        );
+    }
+
+    fn asset(url: &str, thumb: &str, mime: &str) -> Asset {
+        Asset {
+            id: 1,
+            url: url.to_string(),
+            thumb: thumb.to_string(),
+            mime: mime.to_string(),
+            style: None,
+            language: None,
+            width: 0,
+            height: 0,
+        }
+    }
+
+    #[test]
+    fn ico_icons_keep_their_url_and_take_dimensions_from_the_thumbnail() {
+        let mut icon = asset(
+            "https://cdn2.steamgriddb.com/icon/abc.ico",
+            "https://cdn2.steamgriddb.com/icon/abc/32/512x512.png",
+            "image/vnd.microsoft.icon",
+        );
+        assert!(normalize_asset(&mut icon));
+        assert_eq!(icon.url, "https://cdn2.steamgriddb.com/icon/abc.ico");
+        assert_eq!((icon.width, icon.height), (512, 512));
+    }
+
+    #[test]
+    fn unsupported_urls_fall_back_to_the_thumbnail_when_possible() {
+        let mut fallback = asset(
+            "https://cdn2.steamgriddb.com/asset/file.bin",
+            "https://cdn2.steamgriddb.com/asset/thumb.png",
+            "application/octet-stream",
+        );
+        assert!(normalize_asset(&mut fallback));
+        assert_eq!(fallback.url, "https://cdn2.steamgriddb.com/asset/thumb.png");
+        assert_eq!(fallback.mime, "image/png");
+
+        let mut png = asset(
+            "https://cdn2.steamgriddb.com/icon/abc.png",
+            "https://cdn2.steamgriddb.com/icon_thumb/abc.png",
+            "image/png",
+        );
+        png.width = 256;
+        png.height = 256;
+        assert!(normalize_asset(&mut png));
+        assert_eq!(png.url, "https://cdn2.steamgriddb.com/icon/abc.png");
+
+        let mut broken = asset(
+            "https://cdn2.steamgriddb.com/asset/file.bin",
+            "https://cdn2.steamgriddb.com/asset/thumb.bin",
+            "application/octet-stream",
+        );
+        assert!(!normalize_asset(&mut broken));
+    }
+
+    #[test]
+    fn asset_queries_do_not_filter_out_ico_icons() {
+        for kind in [AssetKind::Hero, AssetKind::Logo, AssetKind::Icon] {
+            assert!(!kind.query().contains("mimes="));
+        }
     }
 }
