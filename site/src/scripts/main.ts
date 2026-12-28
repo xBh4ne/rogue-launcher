@@ -515,6 +515,7 @@ function initHeroMotion(): void {
   const stage = document.querySelector<HTMLElement>('[data-hero-stage]');
   const preview = stage?.querySelector<HTMLElement>('.hero__preview');
   const fade = preview?.querySelector<HTMLElement>('[data-hero-fade]');
+  const copy = document.querySelector<HTMLElement>('.hero__copy');
   if (!stage || !preview || !fade) return;
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -528,6 +529,12 @@ function initHeroMotion(): void {
     preview.classList.remove('is-motion');
     preview.style.transform = '';
     fade.style.opacity = '';
+    if (copy) {
+      copy.style.opacity = '';
+      copy.style.transform = '';
+      copy.style.pointerEvents = '';
+      copy.style.visibility = '';
+    }
     controls.forEach((control) => {
       control.style.opacity = '';
       control.style.pointerEvents = '';
@@ -564,6 +571,25 @@ function initHeroMotion(): void {
     cleanups.push(scroll(shiftAnimation, { target: stage, offset: tiltOffset }));
     cleanups.push(() => fadeAnimation.stop());
     cleanups.push(() => shiftAnimation.stop());
+
+    if (copy) {
+      const copyAnimation = animate(
+        copy,
+        { opacity: [1, 0], y: [0, -22] },
+        { ease: 'linear' },
+      );
+      cleanups.push(scroll(copyAnimation, { target: stage, offset: tiltOffset }));
+      cleanups.push(() => copyAnimation.stop());
+      cleanups.push(
+        scroll(
+          (progress) => {
+            copy.style.pointerEvents = progress > 0.5 ? 'none' : '';
+            copy.style.visibility = progress > 0.98 ? 'hidden' : '';
+          },
+          { target: stage, offset: tiltOffset },
+        ),
+      );
+    }
 
     controls.forEach((control) => {
       const controlAnimation = animate(control, { opacity: [0, 1] }, { ease: 'linear' });
