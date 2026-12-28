@@ -41,6 +41,7 @@
   --text: #f3effa;
   --text-muted: #b5aec7;
   --text-dim: #9690a8;
+  --text-on-glow: #e4def2;
   --accent: #c7b5ff;
   --accent-hover: #d8cbff;
   --accent-strong: #a98bf5;
@@ -505,19 +506,34 @@ summary {
   padding: calc(var(--header-h) + clamp(56px, 8vw, 104px)) 0 0;
 }
 
-.hero__glow {
+.hero__light {
   position: absolute;
-  inset: 0;
-  z-index: 2;
+  inset: 0 0 var(--hero-overlap) 0;
+  z-index: 0;
+  overflow: hidden;
   pointer-events: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+}
+
+.hero__light::before {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: min(3000px, 260vw);
+  aspect-ratio: 1;
+  border-radius: 50%;
   background: radial-gradient(
-    circle at 50% 100%,
-    rgba(242, 235, 255, 0.78) 0%,
-    rgba(206, 189, 255, 0.52) 30%,
-    rgba(173, 144, 246, 0.24) 56%,
-    transparent 80%
+    circle,
+    rgba(238, 230, 255, 0.72) 0%,
+    rgba(204, 186, 255, 0.54) 28%,
+    rgba(173, 144, 246, 0.28) 58%,
+    rgba(169, 139, 245, 0.08) 78%,
+    transparent 92%
   );
-  mix-blend-mode: screen;
+  filter: blur(24px);
+  translate: -50% 50%;
   animation: hero-glow 12s ease-in-out infinite alternate;
 }
 
@@ -559,7 +575,7 @@ summary {
 .hero__lead {
   max-width: 48ch;
   margin-top: clamp(18px, 2.2vw, 24px);
-  color: var(--text-muted);
+  color: var(--text-on-glow);
   font-size: clamp(1.05rem, 1.5vw, 1.2rem);
   line-height: 1.55;
 }
@@ -574,7 +590,7 @@ summary {
 
 .hero__meta {
   margin-top: 16px;
-  color: var(--text-muted);
+  color: var(--text-on-glow);
   font-size: 0.875rem;
   line-height: 1.5;
 }
@@ -2140,7 +2156,7 @@ html.lightbox-open body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero__glow {
+  .hero__light::before {
     animation: none;
   }
 
