@@ -1763,7 +1763,7 @@ kbd {
     border-color 0.16s ease;
 }
 
-.faq-item[open] .faq-item__icon {
+.faq-item[open]:not(.is-closing) .faq-item__icon {
   transform: rotate(180deg);
   border-color: var(--accent);
   color: var(--accent);

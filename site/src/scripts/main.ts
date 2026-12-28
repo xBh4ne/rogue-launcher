@@ -184,6 +184,176 @@ function initCopyButtons(): void {
   });
 }
 
+function initFaq(): void {
+  const items = Array.from(document.querySelectorAll<HTMLDetailsElement>('.faq-item'));
+  if (!items.length) return;
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  interface FaqState {
+    animation: ReturnType<typeof animate> | null;
+    closing: boolean;
+    token: number;
+    name: string | null;
+  }
+
+  const states = new Map<HTMLDetailsElement, FaqState>();
+  items.forEach((item) => {
+    states.set(item, {
+      animation: null,
+      closing: false,
+      token: 0,
+      name: item.getAttribute('name'),
+    });
+  });
+
+  const clearBody = (body: HTMLElement | null): void => {
+    if (!body) return;
+    body.style.height = '';
+    body.style.overflow = '';
+    body.style.opacity = '';
+  };
+
+  const restoreName = (item: HTMLDetailsElement, state: FaqState): void => {
+    if (state.name !== null && item.getAttribute('name') !== state.name) {
+      item.setAttribute('name', state.name);
+    }
+  };
+
+  const closeItem = (item: HTMLDetailsElement): void => {
+    const state = states.get(item);
+    if (!state) return;
+    const body = item.querySelector<HTMLElement>('.faq-item__body');
+    const fromHeight = body && item.open ? body.getBoundingClientRect().height : 0;
+    const rawOpacity = body ? Number.parseFloat(getComputedStyle(body).opacity) : 1;
+    const fromOpacity = Number.isFinite(rawOpacity) ? rawOpacity : 1;
+
+    state.token += 1;
+    const token = state.token;
+    state.animation?.stop();
+    state.animation = null;
+    state.closing = true;
+    item.removeAttribute('name');
+    item.classList.add('is-closing');
+
+    if (!item.open || !body) {
+      if (item.open) item.open = false;
+      clearBody(body);
+      item.classList.remove('is-closing');
+      state.closing = false;
+      restoreName(item, state);
+      return;
+    }
+
+    body.style.overflow = 'hidden';
+    body.style.height = `${fromHeight}px`;
+    body.style.opacity = `${fromOpacity}`;
+    const animation = animate(
+      body,
+      { height: [`${fromHeight}px`, '0px'], opacity: [fromOpacity, 0] },
+      { duration: 0.24, ease: [0.4, 0, 1, 1] },
+    );
+    state.animation = animation;
+    animation.then(() => {
+      if (state.token !== token) return;
+      state.animation = null;
+      state.closing = false;
+      item.open = false;
+      clearBody(body);
+      item.classList.remove('is-closing');
+      restoreName(item, state);
+    });
+  };
+
+  const openItem = (item: HTMLDetailsElement): void => {
+    const state = states.get(item);
+    if (!state) return;
+    const body = item.querySelector<HTMLElement>('.faq-item__body');
+    const wasClosing = state.closing;
+    let fromHeight = 0;
+    let fromOpacity = 0;
+    if (wasClosing && body) {
+      fromHeight = body.getBoundingClientRect().height;
+      const rawOpacity = Number.parseFloat(getComputedStyle(body).opacity);
+      fromOpacity = Number.isFinite(rawOpacity) ? rawOpacity : 1;
+    }
+
+    state.token += 1;
+    const token = state.token;
+    state.animation?.stop();
+    state.animation = null;
+    state.closing = false;
+    item.classList.remove('is-closing');
+
+    if (!body) {
+      item.open = true;
+      restoreName(item, state);
+      return;
+    }
+
+    items.forEach((other) => {
+      if (other === item) return;
+      const otherState = states.get(other);
+      if (other.open && !otherState?.closing) closeItem(other);
+    });
+
+    restoreName(item, state);
+    item.open = true;
+    body.style.overflow = 'hidden';
+    body.style.height = 'auto';
+    body.style.opacity = '1';
+    const targetHeight = body.getBoundingClientRect().height;
+
+    if (targetHeight <= 0) {
+      clearBody(body);
+      return;
+    }
+
+    body.style.height = `${fromHeight}px`;
+    body.style.opacity = `${fromOpacity}`;
+    const animation = animate(
+      body,
+      { height: [`${fromHeight}px`, `${targetHeight}px`], opacity: [fromOpacity, 1] },
+      { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
+    );
+    state.animation = animation;
+    animation.then(() => {
+      if (state.token !== token) return;
+      state.animation = null;
+      clearBody(body);
+    });
+  };
+
+  items.forEach((item) => {
+    const summary = item.querySelector('summary');
+    if (!summary) return;
+    summary.addEventListener('click', (event) => {
+      if (reduceMotion.matches) return;
+      event.preventDefault();
+      const state = states.get(item);
+      if (item.open && !state?.closing) closeItem(item);
+      else openItem(item);
+    });
+  });
+
+  reduceMotion.addEventListener('change', () => {
+    if (!reduceMotion.matches) return;
+    items.forEach((item) => {
+      const state = states.get(item);
+      if (!state) return;
+      const wasClosing = state.closing;
+      state.token += 1;
+      state.animation?.stop();
+      state.animation = null;
+      state.closing = false;
+      if (wasClosing) item.open = false;
+      clearBody(item.querySelector<HTMLElement>('.faq-item__body'));
+      item.classList.remove('is-closing');
+      restoreName(item, state);
+    });
+  });
+}
+
 function initSmoothScroll(): void {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let anchorHandler: ((event: MouseEvent) => void) | null = null;
@@ -1035,6 +1205,7 @@ function init(): void {
   initHeader();
   initSmoothScroll();
   initTabs();
+  initFaq();
   initVideo();
   initHeroIntro();
   initHeroMotion();

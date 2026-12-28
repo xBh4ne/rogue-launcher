@@ -100,7 +100,9 @@ animations are disabled.
   viewport; reduced motion and no-JS show the final values. On small screens
   the lead and last cards span the full width with the two middle cards side
   by side.
-- FAQ: native `<details name="faq">` accordion, no JS required.
+- FAQ: native `<details name="faq">` accordion, no JS required. With JS the
+  open and close animate the answer height and opacity while the chevron
+  rotates; reduced motion and no-JS toggle instantly.
 - Video: silent WebM/MP4 loop over a responsive AVIF/WebP poster picture,
   with reduced-motion pause; sources load after initial paint/idle or user
   interaction, and the control is revealed by JS only.
