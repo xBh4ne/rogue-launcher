@@ -44,11 +44,14 @@ switches to a solid `--bg` bar with a hairline border once scrolled. Asymmetric
 split section headers; sections are separated by background colour changes
 (`--bg`, `--bg-deep`, `--surface`, accent) with no section divider borders.
 Motion is handled by the bundled Motion
-library (`motion`): the hero copy enters with a short stagger, then fades up
-and out as the page scrolls so the preview takes focus; the hero fade, an
-un-scaled vertical parallax shift and a 16deg 3D tilt (top back, bottom toward
-the viewer via a parent `perspective`) straighten flat in roughly the first
-quarter of a viewport of scroll. Content blocks fade, rise and (on media cards) settle
+library (`motion`): the hero copy enters with a short stagger, then on desktop
+fades up and out as the page scrolls so the preview takes focus; the desktop
+hero fade, an un-scaled vertical parallax shift and a 16deg 3D tilt (top back,
+bottom toward the viewer via a parent `perspective`) straighten flat in
+roughly the first quarter of a viewport of scroll. At 900px and below the
+hero scroll fade, tilt, parallax and copy fade are disabled so the preview
+stays bright and flat and joins the next section without a gap or seam.
+Content blocks fade, rise and (on media cards) settle
 from a slight scale once via `inView` + `animate`, then fade away smoothly as
 they pass through the top of the viewport (scroll-linked exit, reversible when
 scrolling back up), plus the video controls, a 240ms panel fade on tab change,

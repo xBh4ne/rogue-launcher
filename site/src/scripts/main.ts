@@ -591,6 +591,7 @@ function initHeroMotion(): void {
   if (!stage || !preview || !fade) return;
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const narrowViewport = window.matchMedia('(max-width: 900px)');
   const controls = Array.from(preview.querySelectorAll<HTMLElement>('[data-hero-control]'));
   let cleanups: Array<() => void> = [];
   let resizeTimer = 0;
@@ -600,7 +601,7 @@ function initHeroMotion(): void {
     cleanups = [];
     preview.classList.remove('is-motion');
     preview.style.transform = '';
-    fade.style.opacity = '';
+    fade.style.opacity = '0';
     if (copy) {
       copy.style.opacity = '';
       copy.style.transform = '';
@@ -616,7 +617,7 @@ function initHeroMotion(): void {
 
   const setup = (): void => {
     teardown();
-    if (reduceMotion.matches) return;
+    if (reduceMotion.matches || narrowViewport.matches) return;
 
     const viewport = window.innerHeight || 1;
     const stageTop = stage.getBoundingClientRect().top + window.scrollY;
