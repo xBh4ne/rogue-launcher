@@ -81,7 +81,10 @@ animations are disabled.
   label and counter, floating previous/next pills, original JPEG or desktop
   video loop, reduced-motion and no-JS fallbacks.
 - Tabs: pill tablists that are hidden without JavaScript; all panels remain
-  readable as a stacked list when JS is unavailable.
+  readable as a stacked list when JS is unavailable. Below 640px the wrapper
+  drops its pill surface so tabs cannot distort it when wrapping: Big Picture
+  becomes a balanced 3+2 grid of standalone pills, while install tabs wrap as
+  centred standalone pills.
 - Code blocks: dark inset panel with copy button that appears only with JS.
 - Performance: an asymmetric metric layout with one oversized accent lead
   card (`~60 ms` launch to window) spanning three compact cards (idle wakeups,
