@@ -486,23 +486,24 @@ summary {
 /* Hero */
 
 .hero {
-  padding: clamp(44px, 6vw, 84px) 0 clamp(52px, 6vw, 80px);
+  padding: clamp(56px, 8vw, 104px) 0 clamp(36px, 5vw, 64px);
 }
 
-.hero__top {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
-  gap: 48px;
-  align-items: end;
+.hero__copy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 840px;
+  margin-inline: auto;
+  text-align: center;
 }
 
-.hero__top > *,
-.install__top > * {
+.hero__copy > * {
   min-width: 0;
 }
 
 .hero h1 {
-  font-size: clamp(2.6rem, 5.7vw, 4.6rem);
+  font-size: clamp(2.6rem, 5.8vw, 4.8rem);
   line-height: 1.01;
   letter-spacing: -0.035em;
 }
@@ -511,22 +512,20 @@ summary {
   color: var(--accent);
 }
 
-.hero__aside {
-  padding-bottom: 4px;
-}
-
 .hero__lead {
-  max-width: 44ch;
+  max-width: 48ch;
+  margin-top: clamp(18px, 2.2vw, 24px);
   color: var(--text-muted);
-  font-size: 1.0625rem;
-  line-height: 1.6;
+  font-size: clamp(1.05rem, 1.5vw, 1.2rem);
+  line-height: 1.55;
 }
 
 .hero__actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 12px;
-  margin-top: 24px;
+  margin-top: clamp(24px, 3vw, 32px);
 }
 
 .hero__meta {
@@ -536,17 +535,15 @@ summary {
   line-height: 1.5;
 }
 
-.hero__mosaic {
-  display: grid;
-  grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-  margin-top: clamp(32px, 4.5vw, 52px);
-}
-
-.hero__side {
-  display: grid;
-  gap: 20px;
+.hero__preview {
+  position: relative;
+  max-width: 1120px;
+  margin: clamp(36px, 5vw, 56px) auto 0;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 24px;
+  box-shadow: var(--shadow-card);
 }
 
 .shot-card {
@@ -564,28 +561,28 @@ summary {
   height: auto;
 }
 
-.shot-card figcaption {
-  padding: 11px 16px 12px;
-  border-top: 1px solid var(--line);
-  color: var(--text-muted);
-  font-size: 0.875rem;
-  line-height: 1.45;
-}
-
-.shot-card figcaption strong {
-  color: var(--text);
-  font-weight: 600;
-}
-
 .video-shell {
   position: relative;
+  overflow: hidden;
   background: #000;
 }
 
 .video-shell video {
+  display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
   background: #000;
+}
+
+.hero__media {
+  aspect-ratio: 16 / 9;
+}
+
+.hero__media video {
+  height: 100%;
+  aspect-ratio: auto;
+  object-fit: cover;
+  transform-origin: center;
 }
 
 .video-toggle {
@@ -633,28 +630,66 @@ summary {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .hero__mosaic .shot-card {
-    animation: mosaic-in 0.62s var(--ease-out) both;
+  @supports (animation-timeline: scroll()) {
+    .hero__preview {
+      /* Custom property keeps the timeline out of minified animation shorthands. */
+      --hero-timeline: scroll(root block);
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
+      mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
+      animation: hero-reveal linear both;
+      animation-timeline: var(--hero-timeline);
+      animation-range: 0 58vh;
+    }
+
+    .hero__preview video {
+      --hero-timeline: scroll(root block);
+      animation: hero-parallax linear both;
+      animation-timeline: var(--hero-timeline);
+      animation-range: 0 72vh;
+    }
   }
 
-  .hero__side .shot-card:nth-child(1) {
-    animation-delay: 70ms;
-  }
-
-  .hero__side .shot-card:nth-child(2) {
-    animation-delay: 140ms;
+  @supports (animation-timeline: view()) {
+    [data-reveal] {
+      --reveal-timeline: view();
+      animation: reveal-up linear both;
+      animation-timeline: var(--reveal-timeline);
+      animation-range: entry 0% cover 30%;
+    }
   }
 }
 
-@keyframes mosaic-in {
+@keyframes hero-reveal {
+  from {
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 30%, transparent 52%);
+  }
+
+  to {
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 100%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 100%, transparent 100%);
+  }
+}
+
+@keyframes hero-parallax {
+  from {
+    transform: translate3d(0, -2%, 0) scale(1.08);
+  }
+
+  to {
+    transform: translate3d(0, 2%, 0) scale(1.08);
+  }
+}
+
+@keyframes reveal-up {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    translate: 0 18px;
   }
 
   to {
     opacity: 1;
-    transform: none;
+    translate: 0 0;
   }
 }
 
@@ -668,11 +703,6 @@ summary {
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   font-size: 0.9375rem;
-}
-
-.sources-bar__label {
-  color: var(--text);
-  font-weight: 500;
 }
 
 .source-list {
@@ -703,12 +733,6 @@ summary {
   display: block;
   width: 100%;
   height: 100%;
-}
-
-.sources-bar__note {
-  margin-left: auto;
-  color: var(--text-muted);
-  font-size: 0.875rem;
 }
 
 /* Sections */
@@ -1032,15 +1056,6 @@ kbd {
   gap: clamp(16px, 4vw, 56px);
   padding: clamp(22px, 3vw, 32px) 0;
   border-bottom: 1px solid var(--line);
-}
-
-.route__tag {
-  display: block;
-  margin-bottom: 7px;
-  color: var(--accent);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
 }
 
 .route__what h3 {
@@ -1718,31 +1733,17 @@ kbd {
     padding-top: clamp(32px, 5vw, 48px);
   }
 
-  .hero__top {
-    grid-template-columns: 1fr;
-    gap: 22px;
-    align-items: start;
-  }
-
   .hero h1 {
-    font-size: clamp(1.95rem, calc(10.8vw - 4px), 4.6rem);
+    font-size: clamp(2.2rem, 8.6vw, 4.6rem);
   }
 
-  .hero__aside {
-    max-width: 640px;
+  .hero__preview {
+    border-radius: 20px;
   }
 
   .section-head h2,
   .faq__intro h2 {
     font-size: clamp(1.8rem, calc(7.5vw + 0.45rem), 3.6rem);
-  }
-
-  .hero__mosaic {
-    grid-template-columns: 1fr;
-  }
-
-  .hero__side {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .section-head {
@@ -1822,8 +1823,9 @@ kbd {
 }
 
 @media (max-width: 620px) {
-  .hero__side {
-    grid-template-columns: 1fr;
+  .hero__preview {
+    margin-top: 30px;
+    border-radius: 16px;
   }
 
   .keymap {
@@ -1853,11 +1855,6 @@ kbd {
   .hero__actions .btn,
   .close__buttons .btn {
     flex: 1 1 100%;
-  }
-
-  .sources-bar__note {
-    width: 100%;
-    margin-left: 0;
   }
 
   .faq-item__body {

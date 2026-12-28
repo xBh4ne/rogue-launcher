@@ -32,16 +32,21 @@ measure capped near 65ch. Code uses the system monospace stack.
 
 ## Layout and motion
 
-1180px content wrap, fluid gutter, asymmetric split headers, hairline section
-dividers. Motion is limited to a single hero mosaic entrance, the video
+1180px content wrap, fluid gutter, centered hero copy above a wide desktop
+preview that peeks from below a gradient fade, asymmetric split section
+headers, hairline dividers. Motion is restrained and scroll-driven where
+possible: the hero preview reveals and parallaxes with page scroll, content
+blocks rise and fade in once as they enter the viewport, plus the video
 play/pause control, a 240ms panel fade on tab change, and micro transitions on
-controls; everything collapses under `prefers-reduced-motion: reduce`.
+controls. Scroll effects are CSS-only progressive enhancement: without
+scroll-timeline support or with `prefers-reduced-motion: reduce` all content is
+visible immediately.
 
 ## Components
 
 - Buttons: pill-shaped, 44px minimum target, 52px large, primary/ghost/ink/
   outline-ink variants.
-- Cards: screenshot cards with a one-line caption strip; no nested cards.
+- Cards: screenshot cards without caption strips; no nested cards.
 - Tabs: pill tablists that are hidden without JavaScript; all panels remain
   readable as a stacked list when JS is unavailable.
 - Code blocks: dark inset panel with copy button that appears only with JS.

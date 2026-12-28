@@ -43,7 +43,7 @@ const bpScreens = [
     image: bpHome,
     alt: 'Rogue Launcher Big Picture Home screen with Cyberpunk 2077 hero artwork, title logo, a Play button and a horizontal rail of game icons.',
     heading: 'Home',
-    text: 'Most recently played first in an unfiltered icon rail, with hero artwork, a fitted title logo and a Play pill. Pick another game and the rail, palette and backdrop move with it.',
+    text: 'Recently played games on a hero rail. The backdrop and palette follow your selection.',
   },
   {
     id: 'library',
@@ -51,7 +51,7 @@ const bpScreens = [
     image: bpLibrary,
     alt: 'Rogue Launcher Big Picture Library screen with source filter chips above a full-width grid of game covers.',
     heading: 'Library',
-    text: 'A virtualized grid of the same library. Source chips keep their counts, LB and RB swap Home and Library, and LT or RT cycles the active filter.',
+    text: 'The same library as a virtualized grid, with source filters and controller tabs.',
   },
   {
     id: 'detail',
@@ -59,7 +59,7 @@ const bpScreens = [
     image: bpDetail,
     alt: 'Rogue Launcher Big Picture Detail screen for Assassin’s Creed Black Flag Resynced with a large hero image, title logo, GIOCA button and cover.',
     heading: 'Detail',
-    text: 'A cinematic page for one game: artwork, logo, the Play pill and secondary actions such as opening the game folder, over a palette taken from its cover.',
+    text: 'Artwork, title logo and a Play pill over a palette pulled from the cover.',
   },
   {
     id: 'search',
@@ -67,7 +67,7 @@ const bpScreens = [
     image: bpSearch,
     alt: 'Rogue Launcher Big Picture Search overlay with a live result rail above an on-screen keyboard.',
     heading: 'Search',
-    text: 'Live, accent-insensitive results over the whole library, driven by an on-screen keyboard or physical typing. Opening a result and pressing Back restores the search.',
+    text: 'Live results and an on-screen keyboard for typing with a controller.',
   },
   {
     id: 'settings',
@@ -75,46 +75,40 @@ const bpScreens = [
     image: bpSettings,
     alt: 'Rogue Launcher Big Picture Settings screen with category cards on the left and controller-friendly settings rows on the right.',
     heading: 'Settings',
-    text: 'Big Picture preferences in a two-pane layout: D-pad up and down walks the categories, Right enters the rows, and Left or Right changes sliders.',
+    text: 'A two-pane settings page built for D-pad navigation.',
   },
 ];
 
 const routes = [
   {
-    tag: 'Steam library',
     title: 'Installed Steam game',
     commands: ['steam -applaunch <appid>'],
-    text: 'Uses the configured Steam or finds it on PATH, in the known install folders, or through the Flatpak or Snap wrapper.',
+    text: 'Uses the configured Steam, or finds it on PATH, in known install folders, or via Flatpak or Snap.',
   },
   {
-    tag: 'Epic library',
     title: 'Standard Epic game',
     commands: ['Epic Games Launcher URI'],
-    text: 'Hands off to the official Epic Games Launcher. An Epic game with an online-fix takes the Proton path below instead.',
+    text: 'Hands off to the official Epic Games Launcher. Online-fix titles take the Proton path instead.',
   },
   {
-    tag: 'Local folder',
     title: 'Build with a Linux executable',
     commands: ['./<game executable>'],
-    text: 'Runs the native binary directly. When a folder contains both, the Linux build is preferred over the Windows .exe.',
+    text: 'Runs the native binary directly. A Linux build wins when a folder has both.',
   },
   {
-    tag: 'Local folder',
     title: 'Windows game, no online-fix',
     commands: ['umu-run', 'system Proton'],
-    text: 'Runs through umu-launcher with the selected Proton build from Steam. Chosen Windows components are installed before the first launch.',
+    text: 'Runs through umu-launcher with a system Proton from Steam. Selected Windows components install before first launch.',
   },
   {
-    tag: 'Online-fix release',
-    title: 'Steam, Epic or local copy',
+    title: 'Steam, Epic or local online-fix',
     commands: ['proton run <exe>', 'SteamLinuxRuntime', 'WINEDLLOVERRIDES', 'LD_PRELOAD', 'SteamOverlayGameId'],
-    text: 'Handled by Rogue Launcher’s own Proton path, never umu-run. Overrides are rebuilt from the files on every launch, the matching runtime wraps Proton when available, and the Steam overlay loads through LD_PRELOAD.',
+    text: 'Rogue Launcher’s own Proton path, never umu-run. Overrides are rebuilt at launch, wrapped in the matching runtime when available, with the Steam overlay loaded through LD_PRELOAD.',
   },
   {
-    tag: 'Photon Launcher release',
     title: 'Online-fix with Launcher.exe',
     commands: ['Launcher.exe', 'Newtonsoft.Json.dll'],
-    text: 'Starts Launcher.exe even if an inner executable was selected, and copies the missing JSON assembly beside it from the game’s managed folder or the bundled MIT fallback.',
+    text: 'Starts Launcher.exe even if another executable was chosen, copying the missing JSON assembly from the managed folder or bundled fallback.',
   },
 ];
 
@@ -273,116 +267,84 @@ const jsonLd = JSON.stringify({
   <main id="main">
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="wrap">
-        <div class="hero__top">
+        <div class="hero__copy">
           <h1 id="hero-title">Every game,<br /><span>one quiet launcher.</span></h1>
-          <div class="hero__aside">
-            <p class="hero__lead">
-              Rogue Launcher brings Steam, Epic, DRM-free and online-fix games into one fast GTK 4
-              grid on Linux — local data only, no account, no telemetry.
-            </p>
-            <div class="hero__actions">
-              <a class="btn btn--primary btn--lg" data-release-link href={downloadUrl}>
-                <Icon name="download" size={20} />
-                <span>Download for Linux</span>
-              </a>
-              <a class="btn btn--ghost btn--lg" href="#big-picture">
-                <Icon name="play" size={16} />
-                <span>See Big Picture</span>
-              </a>
-            </div>
-            <p class="hero__meta">
-              <span data-release-tag>{release.tag}</span> · x86_64 AppImage ·
-              <span data-release-size>{release.size}</span> · GPL-3.0-or-later
-            </p>
+          <p class="hero__lead">
+            Steam, Epic, DRM-free and online-fix games in one fast GTK 4 grid. Local data only, no
+            account.
+          </p>
+          <div class="hero__actions">
+            <a class="btn btn--primary btn--lg" data-release-link href={downloadUrl}>
+              <Icon name="download" size={20} />
+              <span>Download for Linux</span>
+            </a>
+            <a class="btn btn--ghost btn--lg" href="#big-picture">
+              <Icon name="play" size={16} />
+              <span>See Big Picture</span>
+            </a>
           </div>
+          <p class="hero__meta">
+            <span data-release-tag>{release.tag}</span> · x86_64 AppImage ·
+            <span data-release-size>{release.size}</span>
+          </p>
         </div>
+      </div>
 
-        <div class="hero__mosaic">
-          <figure class="shot-card hero__main">
-            <div class="video-shell">
-              <video
-                id="grid-video"
-                role="img"
-                width="960"
-                height="540"
-                muted
-                loop
-                playsinline
-                preload="metadata"
-                poster={`${base}media/desktop-grid-poster.jpg`}
-                aria-label="Rogue Launcher desktop view: a category sidebar beside a grid of animated game covers for Cyberpunk 2077, R.E.P.O., Balatro, Hollow Knight and more."
-              >
-                <source src={`${base}media/desktop-grid.webm`} type="video/webm" />
-                <source src={`${base}media/desktop-grid.mp4`} type="video/mp4" />
-              </video>
-              <button
-                class="video-toggle"
-                type="button"
-                data-video-toggle
-                aria-label="Pause animated desktop preview"
-                hidden
-              >
-                <span class="video-toggle__play"><Icon name="play" size={18} /></span>
-                <span class="video-toggle__pause"><Icon name="pause" size={18} /></span>
-              </button>
-            </div>
-            <figcaption>
-              Desktop: 31 games in one flat grid, with animated covers, live search and source filters.
-            </figcaption>
-          </figure>
-
-          <div class="hero__side">
-            <figure class="shot-card">
-              <Picture
-                src={bpHome}
-                formats={['avif', 'webp']}
-                widths={[420, 640, 860, 1200]}
-                sizes="(max-width: 700px) 50vw, (max-width: 1120px) 32vw, 408px"
-                alt="Rogue Launcher Big Picture Home with Cyberpunk 2077 hero art and the game rail."
-                loading="eager"
-              />
-              <figcaption>Home: hero art, title logo and a rail of your games.</figcaption>
-            </figure>
-            <figure class="shot-card">
-              <Picture
-                src={bpDetail}
-                formats={['avif', 'webp']}
-                widths={[420, 640, 860, 1200]}
-                sizes="(max-width: 700px) 50vw, (max-width: 1120px) 32vw, 408px"
-                alt="Rogue Launcher Big Picture Detail page with hero art, title logo and Play button."
-                loading="eager"
-              />
-              <figcaption>Detail: artwork, logo and one clear Play pill.</figcaption>
-            </figure>
+      <div class="wrap">
+        <figure class="hero__preview">
+          <div class="video-shell hero__media">
+            <video
+              id="grid-video"
+              role="img"
+              width="960"
+              height="540"
+              muted
+              loop
+              playsinline
+              preload="metadata"
+              poster={`${base}media/desktop-grid-poster.jpg`}
+              aria-label="Rogue Launcher desktop view: a category sidebar beside a grid of animated game covers for Cyberpunk 2077, R.E.P.O., Balatro, Hollow Knight and more."
+            >
+              <source src={`${base}media/desktop-grid.webm`} type="video/webm" />
+              <source src={`${base}media/desktop-grid.mp4`} type="video/mp4" />
+            </video>
+            <button
+              class="video-toggle"
+              type="button"
+              data-video-toggle
+              aria-label="Pause animated desktop preview"
+              hidden
+            >
+              <span class="video-toggle__play"><Icon name="play" size={18} /></span>
+              <span class="video-toggle__pause"><Icon name="pause" size={18} /></span>
+            </button>
           </div>
-        </div>
-
+        </figure>
       </div>
     </section>
 
     <section class="section desktop" id="desktop" aria-labelledby="desktop-title">
       <div class="wrap">
-        <header class="section-head">
+        <header class="section-head" data-reveal>
           <h2 id="desktop-title">The grid is the<br /><span class="accent">whole interface.</span></h2>
           <p>
-            One responsive wall of box art in a single GTK 4 window. Source filters, live search and a
-            pencil for edits appear only when you reach for them.
+            One responsive wall of box art in a single GTK 4 window, with search and edits one click
+            away.
           </p>
         </header>
 
-        <div class="sources-bar">
-          <span class="sources-bar__label">Gathers from</span>
+        <div class="sources-bar" data-reveal>
+          <span class="sr-only">Works with</span>
           <ul class="source-list">
             <li><SourceIcon name="steam" /> Steam</li>
             <li><SourceIcon name="epic" /> Epic Games</li>
             <li><Icon name="folder" size={18} /> Local folders</li>
             <li><SourceIcon name="online-fix" /> Online-fix</li>
           </ul>
-          <span class="sources-bar__note">Reads local install data. No sign-in.</span>
         </div>
 
         <div class="desktop__showcase">
-          <figure class="shot-card shot-card--wide">
+          <figure class="shot-card" data-reveal>
             <Picture
               src={coverManager}
               formats={['avif', 'webp']}
@@ -391,39 +353,33 @@ const jsonLd = JSON.stringify({
               alt="Rogue Launcher Cover manager open over the desktop grid, showing static and animated Stardew Valley covers, provider options and local artwork slots."
               loading="lazy"
             />
-            <figcaption>
-              <strong>Cover manager</strong> Static and animated covers, icon, title and background art
-              in one sheet.
-            </figcaption>
           </figure>
 
           <div class="desktop__notes">
-            <article class="mini-feature">
+            <article class="mini-feature" data-reveal>
               <h3>Covers that find themselves</h3>
               <p>
-                SteamGridDB and the keyless Steam storefront are tried in order. Steam covers local and
-                Epic games by title, so the grid fills even with no API key.
+                Steam covers work with no API key; SteamGridDB adds more, static or animated.
               </p>
             </article>
-            <article class="mini-feature">
+            <article class="mini-feature" data-reveal>
               <h3>Folders become games</h3>
               <p>
-                Point at a folder and every direct subfolder is a game. Installers and redistributables
-                are ignored, new drops appear on their own, and native Linux builds win over a .exe.
+                Point at a folder and every game inside is found. Installers are ignored and native
+                Linux builds win over a .exe.
               </p>
             </article>
-            <article class="mini-feature">
+            <article class="mini-feature" data-reveal>
               <h3>Edits save as you go</h3>
               <p>
-                Name, executable, arguments and art autosave. Proton, WINEPREFIX and Windows components
-                show up only for Proton launches.
+                Names, executables and art autosave. Proton settings appear only when needed.
               </p>
             </article>
           </div>
         </div>
 
         <div class="desktop__strip">
-          <figure class="shot-card">
+          <figure class="shot-card" data-reveal>
             <Picture
               src={preferences}
               formats={['avif', 'webp']}
@@ -432,30 +388,26 @@ const jsonLd = JSON.stringify({
               alt="Rogue Launcher Preferences dialog showing Global Proton selection, environment variables, local game folders, prefix folder and Windows components."
               loading="lazy"
             />
-            <figcaption>
-              <strong>Preferences</strong> Proton, folders, Windows components, covers and language on
-              one short page.
-            </figcaption>
           </figure>
 
-          <div class="desktop__extra">
+          <div class="desktop__extra" data-reveal>
             <h3>Short preferences.<br />Sensible defaults.</h3>
             <p>
-              Pick a global Proton, add local folders, choose a Windows-components preset and decide
-              how covers are fetched. Everything else is already decided for you.
+              Pick a Proton, add folders, choose a Windows-components preset and decide how covers
+              are fetched.
             </p>
             <ul class="check-list">
               <li>
                 <Icon name="check" size={17} />
-                <span>Import switches for Steam, Epic and local folders</span>
+                <span>Steam, Epic and local import switches</span>
               </li>
               <li>
                 <Icon name="check" size={17} />
-                <span>Static or animated covers, cover size and provider order</span>
+                <span>Cover type, size and provider order</span>
               </li>
               <li>
                 <Icon name="check" size={17} />
-                <span>English or Italian, picked from your system locale</span>
+                <span>English and Italian from the system locale</span>
               </li>
             </ul>
           </div>
@@ -465,15 +417,15 @@ const jsonLd = JSON.stringify({
 
     <section class="section bp" id="big-picture" aria-labelledby="bp-title">
       <div class="wrap">
-        <header class="section-head">
+        <header class="section-head" data-reveal>
           <h2 id="bp-title">Lean back.<br /><span class="accent">Your library follows.</span></h2>
           <p>
-            Fullscreen, controller-first and built on the same library and launch code as the desktop.
-            A palette is pulled from the selected cover, and screens cross in one 240 ms fade.
+            Fullscreen and controller-first, on the same library and launch code as the desktop. The
+            palette follows the selected cover.
           </p>
         </header>
 
-        <div class="tabset bp-gallery" data-tabset>
+        <div class="tabset bp-gallery" data-tabset data-reveal>
           <div class="tablist bp-tabs" role="tablist" aria-label="Big Picture screens">
             {bpScreens.map((screen, index) => (
               <button
@@ -518,13 +470,10 @@ const jsonLd = JSON.stringify({
           </div>
         </div>
 
-        <div class="bp-controls">
+        <div class="bp-controls" data-reveal>
           <div class="bp-controls__intro">
             <h3>Play it from the couch</h3>
-            <p>
-              Plug in a controller and press the centre or guide button on the desktop. Your next
-              game is a D-pad away.
-            </p>
+            <p>Press the centre or guide button on the desktop. Your next game is a D-pad away.</p>
           </div>
           <div role="group" aria-label="Big Picture controller shortcuts">
             <dl class="keymap">
@@ -543,19 +492,18 @@ const jsonLd = JSON.stringify({
 
     <section class="section launch" id="launch" aria-labelledby="launch-title">
       <div class="wrap">
-        <header class="section-head">
+        <header class="section-head" data-reveal>
           <h2 id="launch-title">Press play.<br /><span class="accent">It knows the route.</span></h2>
           <p>
-            There is no launch-mode picker. Rogue Launcher reads what a game is and chooses the path
-            itself — store client, native binary, umu-run or its own Proton path.
+            No launch-mode picker. Rogue Launcher reads the game and picks the route: store client,
+            native binary, umu-run or its own Proton path.
           </p>
         </header>
 
         <ol class="routes">
           {routes.map((route) => (
-            <li class="route">
+            <li class="route" data-reveal>
               <div class="route__what">
-                <span class="route__tag">{route.tag}</span>
                 <h3>{route.title}</h3>
               </div>
               <div class="route__how">
@@ -571,32 +519,30 @@ const jsonLd = JSON.stringify({
         </ol>
 
         <div class="launch__notes">
-          <article>
+          <article data-reveal>
             <h3>Online-fix, handled in-house.</h3>
             <p>
-              Markers such as OnlineFix*.dll, steamfix.ini, winmm.txt, dlllist.txt and launch_data.of*
-              are detected beside the game. Detection runs again at launch, so updating a fix needs no
-              rescan, and your own DLL overrides from the editor are merged on top.
+              Fix markers and DLLs beside the game are checked again at launch, so updates need no
+              rescan. Your DLL overrides from the editor merge on top.
             </p>
           </article>
-          <article>
+          <article data-reveal>
             <h3>Windows components, only when asked.</h3>
             <p>
-              Bundled winetricks installs your chosen verbs with the selected Proton’s Wine. Shrinking
-              the list rebuilds the prefix while preserving the user profile, ProgramData and user
-              registry settings. A failed verb is recorded and skipped, never a blocked launch.
+              Bundled winetricks runs with the selected Proton’s Wine. Shrinking the list rebuilds the
+              prefix while keeping your profile and registry. A failed verb never blocks a launch.
             </p>
           </article>
         </div>
 
-        <p class="launch__more">
+        <p class="launch__more" data-reveal>
           <a
             class="text-link text-link--dark"
             href={`${repoUrl}#how-online-fix-games-are-launched`}
             target="_blank"
             rel="noopener noreferrer"
           >
-            Read the full launch details in the README
+            Launch details in the README
             <Icon name="external" size={15} />
           </a>
         </p>
@@ -605,63 +551,60 @@ const jsonLd = JSON.stringify({
 
     <section class="section perf" id="performance" aria-labelledby="perf-title">
       <div class="wrap">
-        <header class="section-head">
+        <header class="section-head" data-reveal>
           <h2 id="perf-title">Fast to open.<br /><span class="accent">Silent once open.</span></h2>
-          <p>
-            The launcher is event-driven and does no polling when idle. These numbers are measured on a
-            release build, not targets.
-          </p>
+          <p>Event-driven with no idle polling. These numbers are measured on a release build, not targets.</p>
         </header>
 
         <dl class="stats">
-          <div class="stat">
+          <div class="stat" data-reveal>
             <dt class="stat__label">Desktop window, warm caches</dt>
             <dd class="stat__value">~60<span class="stat__unit">ms</span></dd>
             <dd class="stat__note">59–60 ms from launch to window on the test machine.</dd>
           </div>
-          <div class="stat">
+          <div class="stat" data-reveal>
             <dt class="stat__label">Wakeups per second, settled</dt>
             <dd class="stat__value">0</dd>
-            <dd class="stat__note">No periodic main-loop work at idle, desktop or Big Picture.</dd>
+            <dd class="stat__note">No periodic main-loop work at idle.</dd>
           </div>
-          <div class="stat">
+          <div class="stat" data-reveal>
             <dt class="stat__label">Release binary</dt>
             <dd class="stat__value">7.1<span class="stat__unit">MiB</span></dd>
-            <dd class="stat__note">7,471,656 bytes with thin LTO and symbols stripped.</dd>
+            <dd class="stat__note">7,471,656 bytes, thin LTO, symbols stripped.</dd>
           </div>
-          <div class="stat">
+          <div class="stat" data-reveal>
             <dt class="stat__label">Accounts, telemetry, background services</dt>
             <dd class="stat__value">0</dd>
             <dd class="stat__note">Local data only. Nothing runs when the launcher is closed.</dd>
           </div>
         </dl>
 
-        <p class="perf__source">
+        <p class="perf__source" data-reveal>
           Measured 30 November 2026 at 1920×1080, Wayland/niri, GTK 4.22 / Libadwaita 1.9. Raw tables and
           the repeatable sampler live in <a href={`${repoUrl}/blob/master/AUDIT.md`} target="_blank" rel="noopener noreferrer">AUDIT.md</a>.
         </p>
 
         <div class="perf__notes">
-          <h3 class="perf__notes-title">How it stays quiet</h3>
-          <article>
+          <h3 class="perf__notes-title" data-reveal>How it stays quiet</h3>
+          <article data-reveal>
             <h3>Workers, not the main thread</h3>
             <p>
-              Thumbnails, animated-cover frames, Big Picture backdrops, palettes and provider queries
-              decode and fetch off the GTK thread, then cache on disk.
+              Covers, backdrops, palettes and provider queries run off the GTK thread and cache on
+              disk.
             </p>
           </article>
-          <article>
+          <article data-reveal>
             <h3>Idle means idle</h3>
             <p>
-              Static covers settle at about 0% CPU. Animated covers play only on screen and pause behind
-              dialogs or while a game is running.
+              Static covers settle at about 0% CPU; animations pause offscreen, behind dialogs and
+              during games.
             </p>
           </article>
-          <article>
+          <article data-reveal>
             <h3>Local by design</h3>
             <p>
-              Settings, library, covers and prefixes stay in XDG folders under rogue-launcher. The network is
-              touched only for artwork providers and winetricks downloads.
+              Settings, library, covers and prefixes stay in XDG folders under rogue-launcher.
+              Network access is only for artwork and winetricks.
             </p>
           </article>
         </div>
@@ -670,16 +613,15 @@ const jsonLd = JSON.stringify({
 
     <section class="section install" id="install" aria-labelledby="install-title">
       <div class="wrap">
-        <header class="section-head">
+        <header class="section-head" data-reveal>
           <h2 id="install-title">One download.<br /><span class="accent">No installer.</span></h2>
           <p>
-            The x86_64 AppImage is a single file you make executable and run. GTK 4 and Libadwaita come
-            from your system, where they belong.
+            The x86_64 AppImage is one executable file. GTK 4 and Libadwaita come from your system.
           </p>
         </header>
 
         <div class="install__top">
-          <aside class="download-card" aria-label="Latest release">
+          <aside class="download-card" aria-label="Latest release" data-reveal>
             <div class="download-card__brand">
               <img src={icon.src} width="56" height="56" alt="" />
               <div>
@@ -738,9 +680,9 @@ const jsonLd = JSON.stringify({
           </aside>
 
           <div class="install__guide">
-            <div class="install-block">
+            <div class="install-block" data-reveal>
               <h3>Run it</h3>
-              <p>Make the AppImage executable and start it. No installation step, no root.</p>
+              <p>Make it executable and start it. No installation step, no root.</p>
               <div class="code-block">
                 <div class="code-block__bar">
                   <span class="code-block__label">terminal</span>
@@ -757,7 +699,7 @@ const jsonLd = JSON.stringify({
               </p>
             </div>
 
-            <div class="install-block">
+            <div class="install-block" data-reveal>
               <h3>Install the runtime first</h3>
               <p>
                 The AppImage does not bundle GTK 4 or Libadwaita. It needs GTK 4.22+ and Libadwaita 1.9+,
@@ -853,11 +795,11 @@ const jsonLd = JSON.stringify({
         </div>
 
         <div class="install__alt">
-          <article>
+          <article data-reveal>
             <h3>Build from source</h3>
             <p>
-              For Rust 1.92+ (edition 2024) with the runtime libraries above. The script builds a release
-              binary and installs it, the desktop entry and the icon under ~/.local.
+              Rust 1.92+ (edition 2024) and the runtime libraries above. The script builds a release
+              binary and installs it with the desktop entry and icon under ~/.local.
             </p>
             <div class="code-block">
               <div class="code-block__bar">
@@ -873,11 +815,12 @@ cd rogue-launcher
             </div>
           </article>
 
-          <article>
+          <article data-reveal>
             <h3>Arch package</h3>
             <p>
-              The PKGBUILD and .SRCINFO are prepared in <code>packaging/aur</code>, but <code>rogue-launcher</code> is not published on the AUR yet. Use the AppImage or build from
-              source until it is.
+              The PKGBUILD and .SRCINFO are prepared in <code>packaging/aur</code>, but
+              <code>rogue-launcher</code> is not published on the AUR yet. Use the AppImage or build
+              from source.
             </p>
             <a
               class="text-link"
@@ -895,16 +838,16 @@ cd rogue-launcher
 
     <section class="section faq" id="faq" aria-labelledby="faq-title">
       <div class="wrap faq__grid">
-        <div class="faq__intro">
+        <div class="faq__intro" data-reveal>
           <h2 id="faq-title">Questions,<br /><span class="accent">answered plainly.</span></h2>
           <p>
-            Limitations are listed as openly as features. The full list lives in the <a href={`${repoUrl}#limitations`} target="_blank" rel="noopener noreferrer">README</a>.
+            Limitations are listed as openly as features in the <a href={`${repoUrl}#limitations`} target="_blank" rel="noopener noreferrer">README</a>.
           </p>
         </div>
 
         <div class="faq__list">
           {faqs.map((item, index) => (
-            <details class="faq-item" name="faq" open={index === 0}>
+            <details class="faq-item" name="faq" open={index === 0} data-reveal>
               <summary>
                 <span>{item.q}</span>
                 <span class="faq-item__icon"><Icon name="chevron-down" size={18} /></span>
@@ -920,12 +863,9 @@ cd rogue-launcher
 
     <section class="close" aria-labelledby="close-title">
       <div class="wrap close__inner">
-        <h2 id="close-title">Your library is<br />already here.</h2>
-        <div class="close__action">
-          <p>
-            Download Rogue Launcher for x86_64 Linux. The games stay where they are, and so does your
-            data.
-          </p>
+        <h2 id="close-title" data-reveal>Your library is<br />already here.</h2>
+        <div class="close__action" data-reveal>
+          <p>Download Rogue Launcher for x86_64 Linux. Your games and data stay where they are.</p>
           <div class="close__buttons">
             <a class="btn btn--ink btn--lg" data-release-link href={downloadUrl}>
               <Icon name="download" size={20} />
