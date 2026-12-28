@@ -1129,41 +1129,167 @@ function initLightbox(): void {
 }
 
 function initMobileMenu(): void {
-  const menus = document.querySelectorAll<HTMLDetailsElement>('.mobile-menu');
+  const menus = Array.from(document.querySelectorAll<HTMLDetailsElement>('.mobile-menu'));
   if (!menus.length) return;
 
+  interface MenuState {
+    animation: Animation | null;
+    closing: boolean;
+    token: number;
+  }
+
+  const OPEN_TRANSFORM = 'matrix(1, 0, 0, 1, 0, 0)';
+  const CLOSED_TRANSFORM = 'matrix(0.96, 0, 0, 0.96, 0, -8)';
+  const states = new Map<HTMLDetailsElement, MenuState>();
   menus.forEach((menu) => {
+    states.set(menu, { animation: null, closing: false, token: 0 });
+  });
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  const readPanel = (panel: HTMLElement): { opacity: number; transform: string } => {
+    const style = getComputedStyle(panel);
+    const opacity = Number.parseFloat(style.opacity);
+    return {
+      opacity: Number.isFinite(opacity) ? opacity : 1,
+      transform: style.transform === 'none' ? OPEN_TRANSFORM : style.transform,
+    };
+  };
+
+  const resetMenu = (menu: HTMLDetailsElement): void => {
+    const state = states.get(menu);
+    if (!state) return;
+    state.token += 1;
+    state.animation?.cancel();
+    state.animation = null;
+    state.closing = false;
+    menu.classList.remove('is-closing');
+    menu.open = false;
+  };
+
+  const openMenu = (menu: HTMLDetailsElement): void => {
+    const state = states.get(menu);
+    const panel = menu.querySelector<HTMLElement>('.mobile-menu__panel');
+    if (!state || !panel) return;
+
+    const from = menu.open
+      ? readPanel(panel)
+      : { opacity: 0, transform: CLOSED_TRANSFORM };
+
+    state.token += 1;
+    const token = state.token;
+    state.animation?.cancel();
+    state.closing = false;
+    menu.classList.remove('is-closing');
+    menu.open = true;
+
+    const animation = panel.animate(
+      [
+        { opacity: from.opacity, transform: from.transform },
+        { opacity: 1, transform: OPEN_TRANSFORM },
+      ],
+      { duration: 220, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'both' },
+    );
+    state.animation = animation;
+    animation.finished.then(
+      () => {
+        if (state.token !== token || state.animation !== animation) return;
+        state.animation = null;
+        animation.cancel();
+      },
+      () => {},
+    );
+  };
+
+  const closeMenu = (menu: HTMLDetailsElement): void => {
+    const state = states.get(menu);
+    const panel = menu.querySelector<HTMLElement>('.mobile-menu__panel');
+    if (!state || !panel || !menu.open || state.closing) return;
+
+    const from = readPanel(panel);
+    state.token += 1;
+    const token = state.token;
+    state.animation?.cancel();
+    state.closing = true;
+    menu.classList.add('is-closing');
+
+    const animation = panel.animate(
+      [
+        { opacity: from.opacity, transform: from.transform },
+        { opacity: 0, transform: CLOSED_TRANSFORM },
+      ],
+      { duration: 160, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'both' },
+    );
+    state.animation = animation;
+    animation.finished.then(
+      () => {
+        if (state.token !== token || state.animation !== animation) return;
+        state.animation = null;
+        state.closing = false;
+        menu.classList.remove('is-closing');
+        menu.open = false;
+        animation.cancel();
+      },
+      () => {},
+    );
+  };
+
+  menus.forEach((menu) => {
+    const state = states.get(menu);
+    const summary = menu.querySelector('summary');
+    if (!state || !summary) return;
+
+    summary.addEventListener('click', (event) => {
+      if (reduceMotion.matches) return;
+      event.preventDefault();
+      if (menu.open && !state.closing) closeMenu(menu);
+      else openMenu(menu);
+    });
+
     menu.querySelectorAll('a').forEach((link) => {
       link.addEventListener('click', () => {
-        menu.open = false;
+        if (reduceMotion.matches) resetMenu(menu);
+        else closeMenu(menu);
       });
     });
 
     document.addEventListener('click', (event) => {
-      if (!menu.open) return;
+      if (!menu.open || state.closing) return;
       const target = event.target;
       if (target instanceof Node && !menu.contains(target)) {
-        menu.open = false;
+        if (reduceMotion.matches) resetMenu(menu);
+        else closeMenu(menu);
       }
     });
-
   });
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     menus.forEach((menu) => {
       if (!menu.open) return;
-      menu.open = false;
+      if (reduceMotion.matches) resetMenu(menu);
+      else closeMenu(menu);
       menu.querySelector('summary')?.focus();
     });
   });
 
   window.addEventListener('resize', () => {
-    if (window.innerWidth > 1100) {
-      menus.forEach((menu) => {
-        menu.open = false;
-      });
-    }
+    if (window.innerWidth <= 1100) return;
+    menus.forEach(resetMenu);
+  });
+
+  reduceMotion.addEventListener('change', () => {
+    if (!reduceMotion.matches) return;
+    menus.forEach((menu) => {
+      const state = states.get(menu);
+      if (!state) return;
+      const wasClosing = state.closing;
+      state.token += 1;
+      state.animation?.cancel();
+      state.animation = null;
+      state.closing = false;
+      menu.classList.remove('is-closing');
+      if (wasClosing) menu.open = false;
+    });
   });
 }
 
