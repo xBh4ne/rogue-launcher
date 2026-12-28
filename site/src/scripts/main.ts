@@ -453,6 +453,7 @@ function initHeroMotion(): void {
     const start = Math.min(92, Math.max(0, (stageTop / viewport) * 100));
     const startLabel = `start ${Number(start.toFixed(2))}%` as const;
     const revealOffset: [`start ${number}%`, 'start 0%'] = [startLabel, 'start 0%'];
+    const tiltOffset: [`start ${number}%`, 'start 30%'] = [startLabel, 'start 30%'];
 
     preview.classList.add('is-motion');
     fade.style.opacity = '1';
@@ -465,11 +466,11 @@ function initHeroMotion(): void {
     const fadeAnimation = animate(fade, { opacity: [1, 0] }, { ease: 'linear' });
     const shiftAnimation = animate(
       preview,
-      { y: [0, -84], rotateX: [10, 0] },
+      { y: [0, -84], rotateX: [16, 0] },
       { ease: 'linear' },
     );
     cleanups.push(scroll(fadeAnimation, { target: stage, offset: revealOffset }));
-    cleanups.push(scroll(shiftAnimation, { target: stage, offset: revealOffset }));
+    cleanups.push(scroll(shiftAnimation, { target: stage, offset: tiltOffset }));
     cleanups.push(() => fadeAnimation.stop());
     cleanups.push(() => shiftAnimation.stop());
 

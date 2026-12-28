@@ -46,8 +46,9 @@ split section headers; sections are separated by background colour changes
 Motion is handled by the bundled Motion
 library (`motion`): the hero copy enters with a short stagger, the hero fade
 and an un-scaled vertical parallax shift follow page scroll, and the hero
-image starts tilted in 3D (top back, bottom toward the viewer via a parent
-`perspective`) and straightens flat as the page scrolls. Content blocks
+image starts tilted 16deg in 3D (top back, bottom toward the viewer via a
+parent `perspective`) and straightens flat in roughly the first quarter of a
+viewport of scroll. Content blocks
 fade, rise and (on media cards) settle from a slight scale once via `inView` +
 `animate`, plus the video controls, a 240ms panel fade on tab change, and
 micro transitions on controls.

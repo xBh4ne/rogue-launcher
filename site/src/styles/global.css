@@ -625,9 +625,9 @@ summary {
 .hero__stage {
   position: relative;
   z-index: 1;
-  width: min(1400px, calc(100% - 2 * clamp(10px, 2vw, 24px)));
+  width: min(1360px, calc(100% - 2 * clamp(16px, 3vw, 48px)));
   margin: clamp(30px, 4.5vw, 48px) auto calc(-1 * var(--hero-overlap));
-  perspective: 2400px;
+  perspective: 2000px;
 }
 
 .hero__preview {
@@ -2123,6 +2123,7 @@ html.lightbox-open body {
 
   .hero__stage {
     margin-top: 30px;
+    perspective: 1400px;
   }
 
   .keymap {
