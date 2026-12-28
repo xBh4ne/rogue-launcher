@@ -95,8 +95,9 @@ animations are disabled.
 - Footer mascot: the decorative roaring-lion PNG is part of the footer on
   the same `--bg-deep` floor, placed to the left of the footer content on
   desktop with its full artwork visible; below 760px it moves below the footer
-  content, centred and still fully visible. Served as a lazy AVIF/WebP picture
-  and hidden from assistive technology.
+  content, centred and still fully visible. Its base sits flush against the
+  bottom edge of the page with no gap. Served as a lazy AVIF/WebP picture and
+  hidden from assistive technology.
 - Performance: stylesheet inlined, LCP poster preloaded with
   `fetchpriority="high"`, icons served through Astro `<Picture>`, and release
   metadata refreshed only on download intent (keeps Lighthouse

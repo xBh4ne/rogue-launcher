@@ -1764,7 +1764,7 @@ kbd {
 /* Footer */
 
 .site-footer {
-  padding: clamp(40px, 5vw, 56px) 0 32px;
+  padding: clamp(40px, 5vw, 56px) 0 0;
   background: var(--bg-deep);
   color: var(--text-muted);
   font-size: 0.9375rem;
@@ -1786,8 +1786,13 @@ kbd {
 .footer-mascot {
   grid-column: 1;
   grid-row: 1;
+  align-self: end;
   width: clamp(170px, 17vw, 240px);
   pointer-events: none;
+}
+
+.footer__base {
+  padding-bottom: 32px;
 }
 
 .footer-mascot picture,
@@ -2035,6 +2040,10 @@ html.lightbox-open body {
   .footer-content {
     grid-column: 1;
     grid-row: 1;
+  }
+
+  .footer__base {
+    padding-bottom: 0;
   }
 
   .footer-mascot {
