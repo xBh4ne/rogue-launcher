@@ -801,7 +801,26 @@ function initMobileMenu(): void {
   });
 }
 
+function initHeader(): void {
+  const header = document.querySelector<HTMLElement>('.site-header');
+  if (!header) return;
+  let ticking = false;
+  const update = (): void => {
+    ticking = false;
+    header.classList.toggle('is-scrolled', window.scrollY > 8);
+  };
+  const onScroll = (): void => {
+    if (ticking) return;
+    ticking = true;
+    window.requestAnimationFrame(update);
+  };
+  update();
+  window.addEventListener('scroll', onScroll, { passive: true });
+}
+
 function init(): void {
+  document.documentElement.classList.add('enhanced');
+  initHeader();
   initTabs();
   initVideo();
   initHeroIntro();
@@ -810,7 +829,6 @@ function init(): void {
   initLightbox();
   initCopyButtons();
   initMobileMenu();
-  document.documentElement.classList.add('enhanced');
   updateRelease();
 }
 

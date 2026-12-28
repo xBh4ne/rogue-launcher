@@ -91,22 +91,6 @@ const bpScreens = [
   },
 ];
 
-const heroRays = [
-  { angle: -56, width: 0.7, opacity: 0.34 },
-  { angle: -44, width: 1.05, opacity: 0.46 },
-  { angle: -33, width: 0.78, opacity: 0.4 },
-  { angle: -23, width: 1.35, opacity: 0.55 },
-  { angle: -14, width: 0.9, opacity: 0.45 },
-  { angle: -7, width: 1.18, opacity: 0.6 },
-  { angle: 0, width: 1.72, opacity: 0.72 },
-  { angle: 7, width: 1.18, opacity: 0.6 },
-  { angle: 14, width: 0.9, opacity: 0.45 },
-  { angle: 23, width: 1.35, opacity: 0.55 },
-  { angle: 33, width: 0.78, opacity: 0.4 },
-  { angle: 44, width: 1.05, opacity: 0.46 },
-  { angle: 56, width: 0.7, opacity: 0.34 },
-];
-
 const routes = [
   {
     title: 'Installed Steam game',
@@ -294,30 +278,7 @@ const jsonLd = JSON.stringify({
 
   <main id="main">
     <section class="hero" id="top" aria-labelledby="hero-title">
-      <div class="hero__light" aria-hidden="true">
-        <svg class="hero__rays" viewBox="0 0 1400 760" preserveAspectRatio="xMidYMax slice" focusable="false">
-          <defs>
-            <linearGradient id="hero-ray-fill" x1="0" y1="1" x2="0" y2="0">
-              <stop offset="0" stop-color="#efe8ff" stop-opacity="0.72" />
-              <stop offset="0.35" stop-color="#d2c2ff" stop-opacity="0.42" />
-              <stop offset="0.7" stop-color="#b69dff" stop-opacity="0.14" />
-              <stop offset="1" stop-color="#a98bf5" stop-opacity="0" />
-            </linearGradient>
-            <filter id="hero-ray-blur" x="-25%" y="-25%" width="150%" height="150%">
-              <feGaussianBlur stdDeviation="16" />
-            </filter>
-          </defs>
-          <g transform="translate(700 760)" filter="url(#hero-ray-blur)" fill="url(#hero-ray-fill)">
-            {heroRays.map((ray) => (
-              <path
-                d="M -12 0 L 12 0 L 150 -900 L 34 -900 Z"
-                opacity={ray.opacity}
-                transform={`rotate(${ray.angle}) scale(${ray.width} 1)`}
-              />
-            ))}
-          </g>
-        </svg>
-      </div>
+      <div class="hero__light" aria-hidden="true"></div>
 
       <div class="wrap">
         <div class="hero__copy">

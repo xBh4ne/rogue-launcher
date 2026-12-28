@@ -48,6 +48,8 @@
   --accent-soft: rgba(199, 181, 255, 0.1);
   --wrap: 1180px;
   --gutter: clamp(18px, 4vw, 44px);
+  --header-h: 69px;
+  --hero-overlap: clamp(40px, 8vw, 112px);
   --font-sans: 'Google Sans', 'Noto Sans', 'DejaVu Sans', system-ui, sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', Menlo, Consolas, monospace;
   --shadow-card: 0 22px 48px -28px rgba(0, 0, 0, 0.9);
@@ -325,11 +327,21 @@ summary {
 /* Header */
 
 .site-header {
-  position: sticky;
+  position: fixed;
   top: 0;
+  right: 0;
+  left: 0;
   z-index: 100;
   background: var(--bg);
   border-bottom: 1px solid var(--line);
+  transition:
+    background-color 0.25s ease,
+    border-color 0.25s ease;
+}
+
+.enhanced .site-header:not(.is-scrolled) {
+  background: transparent;
+  border-bottom-color: transparent;
 }
 
 .site-header__inner {
@@ -488,8 +500,9 @@ summary {
 
 .hero {
   position: relative;
+  z-index: 2;
   isolation: isolate;
-  padding: clamp(56px, 8vw, 104px) 0 clamp(36px, 5vw, 64px);
+  padding: calc(var(--header-h) + clamp(56px, 8vw, 104px)) 0 0;
 }
 
 .hero__light {
@@ -503,33 +516,21 @@ summary {
 .hero__light::before {
   content: '';
   position: absolute;
-  right: -12%;
-  bottom: -22%;
-  left: -12%;
-  height: 74%;
-  background:
-    radial-gradient(
-      ellipse 58% 52% at 50% 100%,
-      rgba(216, 203, 255, 0.3),
-      rgba(169, 139, 245, 0.12) 40%,
-      transparent 72%
-    ),
-    linear-gradient(to top, rgba(169, 139, 245, 0.14), transparent 72%);
-  filter: blur(10px);
-  animation: hero-glow 11s ease-in-out infinite alternate;
-}
-
-.hero__rays {
-  position: absolute;
-  bottom: -80px;
+  bottom: -46vw;
   left: 50%;
-  width: max(2200px, 160vw);
-  height: auto;
-  opacity: 0.62;
-  mix-blend-mode: screen;
+  width: min(1600px, 150vw);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(226, 215, 255, 0.32) 0%,
+    rgba(199, 181, 255, 0.16) 24%,
+    rgba(169, 139, 245, 0.06) 46%,
+    transparent 68%
+  );
+  filter: blur(14px);
   translate: -50% 0;
-  transform-origin: 50% 100%;
-  animation: rays-sway 15s ease-in-out infinite alternate;
+  animation: hero-glow 12s ease-in-out infinite alternate;
 }
 
 @keyframes hero-glow {
@@ -540,19 +541,7 @@ summary {
 
   to {
     opacity: 1;
-    transform: scale(1.05);
-  }
-}
-
-@keyframes rays-sway {
-  from {
-    opacity: 0.5;
-    transform: rotate(-1.6deg) scale(1);
-  }
-
-  to {
-    opacity: 0.74;
-    transform: rotate(1.6deg) scale(1.03);
+    transform: scale(1.04);
   }
 }
 
@@ -608,7 +597,7 @@ summary {
   position: relative;
   z-index: 1;
   width: min(1400px, calc(100% - 2 * clamp(10px, 2vw, 24px)));
-  margin: clamp(30px, 4.5vw, 48px) auto 0;
+  margin: clamp(30px, 4.5vw, 48px) auto calc(-1 * var(--hero-overlap));
 }
 
 .hero__preview {
@@ -625,14 +614,13 @@ summary {
   position: absolute;
   inset: 0;
   z-index: 2;
-  overflow: hidden;
   pointer-events: none;
   background:
     radial-gradient(
-      ellipse 58% 48% at 50% 100%,
-      rgba(226, 215, 255, 0.55),
-      rgba(169, 139, 245, 0.22) 40%,
-      transparent 72%
+      circle at 50% 100%,
+      rgba(226, 215, 255, 0.52) 0%,
+      rgba(169, 139, 245, 0.2) 28%,
+      transparent 58%
     ),
     linear-gradient(
       to bottom,
@@ -644,28 +632,6 @@ summary {
       rgba(11, 10, 17, 0.92) 100%
     );
   opacity: 0;
-}
-
-.hero__fade::before {
-  content: '';
-  position: absolute;
-  bottom: -14%;
-  left: 50%;
-  width: min(1250px, 130%);
-  aspect-ratio: 1.9;
-  background: repeating-conic-gradient(
-    from -64deg at 50% 100%,
-    transparent 0deg 3deg,
-    rgba(226, 215, 255, 0.28) 4deg 5.5deg,
-    transparent 6.5deg 10.5deg,
-    rgba(199, 181, 255, 0.2) 11.5deg 13deg,
-    transparent 14deg 19deg
-  );
-  filter: blur(7px);
-  opacity: 0.85;
-  transform: translateX(-50%);
-  -webkit-mask-image: linear-gradient(to top, #000 8%, rgba(0, 0, 0, 0.8) 42%, transparent 90%);
-  mask-image: linear-gradient(to top, #000 8%, rgba(0, 0, 0, 0.8) 42%, transparent 90%);
 }
 
 .hero__preview.is-motion {
@@ -905,6 +871,10 @@ summary {
 }
 
 /* Desktop section */
+
+.desktop {
+  padding-top: calc(clamp(64px, 8vw, 112px) + var(--hero-overlap));
+}
 
 .desktop__showcase {
   display: grid;
@@ -2000,7 +1970,7 @@ html.lightbox-open body {
 
 @media (max-width: 900px) {
   .hero {
-    padding-top: clamp(32px, 5vw, 48px);
+    padding-top: calc(var(--header-h) + clamp(32px, 5vw, 48px));
   }
 
   .hero h1 {
@@ -2183,8 +2153,7 @@ html.lightbox-open body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero__light::before,
-  .hero__rays {
+  .hero__light::before {
     animation: none;
   }
 
