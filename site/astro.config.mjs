@@ -10,6 +10,6 @@ export default defineConfig({
   integrations: [sitemap()],
   devToolbar: { enabled: false },
   build: {
-    inlineStylesheets: 'auto',
+    inlineStylesheets: 'always',
   },
 });

@@ -84,5 +84,10 @@ animations are disabled.
   readable as a stacked list when JS is unavailable.
 - Code blocks: dark inset panel with copy button that appears only with JS.
 - FAQ: native `<details name="faq">` accordion, no JS required.
-- Video: silent WebM/MP4 loop with poster and reduced-motion pause; control is
-  revealed by JS only.
+- Video: silent WebM/MP4 loop over a responsive AVIF/WebP poster picture,
+  with reduced-motion pause; sources load after initial paint/idle or user
+  interaction, and the control is revealed by JS only.
+- Performance: stylesheet inlined, LCP poster preloaded with
+  `fetchpriority="high"`, icons served through Astro `<Picture>`, and release
+  metadata refreshed only on download intent (keeps Lighthouse
+  100/100/100/100 on mobile and desktop).

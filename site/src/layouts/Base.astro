@@ -57,6 +57,15 @@ const ogAlt = 'Rogue Launcher: every game you own in one quiet Linux launcher.';
 
     <link rel="preload" href={regularFont} as="font" type="font/woff2" crossorigin />
     <link rel="preload" href={semiboldFont} as="font" type="font/woff2" crossorigin />
+    <link
+      rel="preload"
+      as="image"
+      href={`${base}media/desktop-grid-poster-960.avif`}
+      imagesrcset={`${base}media/desktop-grid-poster-480.avif 480w, ${base}media/desktop-grid-poster-768.avif 768w, ${base}media/desktop-grid-poster-960.avif 960w`}
+      imagesizes="(max-width: 620px) calc(100vw - 32px), (max-width: 1447px) 94vw, 1360px"
+      type="image/avif"
+      fetchpriority="high"
+    />
 
     {jsonLd && <script type="application/ld+json" set:html={jsonLd} />}
   </head>

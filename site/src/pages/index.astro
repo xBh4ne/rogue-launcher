@@ -22,6 +22,8 @@ import bpSettingsFull from '../assets/screenshots/big-picture-settings.jpg?url';
 
 const rawBase = import.meta.env.BASE_URL;
 const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+const posterSizes =
+  '(max-width: 620px) calc(100vw - 32px), (max-width: 1447px) 94vw, 1360px';
 
 const repoUrl = 'https://github.com/xBh4ne/rogue-launcher';
 const releaseUrl = `${repoUrl}/releases/latest`;
@@ -223,7 +225,17 @@ const jsonLd = JSON.stringify({
   <header class="site-header">
     <div class="wrap site-header__inner">
       <a class="brand" href="#top" aria-label="Rogue Launcher, back to top">
-        <img src={icon.src} width="34" height="34" alt="" />
+        <Picture
+          src={icon}
+          formats={['avif', 'webp']}
+          widths={[40, 64, 96, 128]}
+          sizes="34px"
+          width="34"
+          height="34"
+          alt=""
+          loading="eager"
+          fetchpriority="high"
+        />
         <span>Rogue Launcher</span>
       </a>
 
@@ -307,6 +319,27 @@ const jsonLd = JSON.stringify({
       <div class="hero__stage" data-hero-stage>
         <figure class="hero__preview">
           <div class="video-shell hero__media">
+            <picture>
+              <source
+                type="image/avif"
+                srcset={`${base}media/desktop-grid-poster-480.avif 480w, ${base}media/desktop-grid-poster-768.avif 768w, ${base}media/desktop-grid-poster-960.avif 960w`}
+                sizes={posterSizes}
+              />
+              <source
+                type="image/webp"
+                srcset={`${base}media/desktop-grid-poster-480.webp 480w, ${base}media/desktop-grid-poster-768.webp 768w, ${base}media/desktop-grid-poster-960.webp 960w`}
+                sizes={posterSizes}
+              />
+              <img
+                class="hero__poster"
+                src={`${base}media/desktop-grid-poster-960.webp`}
+                width="960"
+                height="540"
+                alt=""
+                fetchpriority="high"
+                decoding="async"
+              />
+            </picture>
             <video
               id="grid-video"
               role="img"
@@ -315,8 +348,7 @@ const jsonLd = JSON.stringify({
               muted
               loop
               playsinline
-              preload="metadata"
-              poster={`${base}media/desktop-grid-poster.jpg`}
+              preload="none"
               aria-label="Rogue Launcher desktop view: a category sidebar beside a grid of animated game covers for Cyberpunk 2077, R.E.P.O., Balatro, Hollow Knight and more."
             >
               <source src={`${base}media/desktop-grid.webm`} type="video/webm" />
@@ -337,12 +369,12 @@ const jsonLd = JSON.stringify({
           <div class="hero__fade" data-hero-fade aria-hidden="true"></div>
           <a
             class="hero__expand"
-            href={`${base}media/desktop-grid-poster.jpg`}
+            href={`${base}media/desktop-grid-poster-960.webp`}
             target="_blank"
             rel="noopener noreferrer"
             data-lightbox-trigger
             data-lightbox-type="video"
-            data-lightbox-poster={`${base}media/desktop-grid-poster.jpg`}
+            data-lightbox-poster={`${base}media/desktop-grid-poster-960.webp`}
             data-lightbox-webm={`${base}media/desktop-grid.webm`}
             data-lightbox-mp4={`${base}media/desktop-grid.mp4`}
             data-lightbox-label="Desktop preview"
@@ -690,7 +722,16 @@ const jsonLd = JSON.stringify({
         <div class="install__top">
           <aside class="download-card" aria-label="Latest release" data-reveal>
             <div class="download-card__brand">
-              <img src={icon.src} width="56" height="56" alt="" />
+              <Picture
+                src={icon}
+                formats={['avif', 'webp']}
+                widths={[40, 64, 96, 128]}
+                sizes="56px"
+                width="56"
+                height="56"
+                alt=""
+                loading="lazy"
+              />
               <div>
                 <p class="download-card__name">Rogue Launcher</p>
                 <p class="download-card__sub">Latest release · AppImage · x86_64</p>
@@ -986,7 +1027,16 @@ cd rogue-launcher
     <div class="wrap">
       <div class="footer__top">
         <div class="footer__brand">
-          <img src={icon.src} width="40" height="40" alt="" />
+          <Picture
+            src={icon}
+            formats={['avif', 'webp']}
+            widths={[40, 64, 96, 128]}
+            sizes="40px"
+            width="40"
+            height="40"
+            alt=""
+            loading="lazy"
+          />
           <div>
             <p class="footer__name">Rogue Launcher</p>
             <p class="footer__tag">Free software under GPL-3.0-or-later.</p>

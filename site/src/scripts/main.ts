@@ -304,6 +304,8 @@ function initVideo(): void {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let userPaused = reduceMotion.matches;
   let inView = true;
+  let started = false;
+  let startTimer = 0;
 
   const updateButton = (): void => {
     const playing = !video.paused && !video.ended;
@@ -314,8 +316,12 @@ function initVideo(): void {
     );
   };
 
+  const markFrame = (): void => {
+    shell.classList.add('has-frame');
+  };
+
   const syncPlayback = (): void => {
-    const shouldPlay = !userPaused && inView && !document.hidden;
+    const shouldPlay = started && !userPaused && inView && !document.hidden;
     if (shouldPlay) {
       if (video.paused) {
         video.play().catch(() => {
@@ -327,10 +333,26 @@ function initVideo(): void {
     }
   };
 
+  const start = (): void => {
+    if (started) return;
+    started = true;
+    window.clearTimeout(startTimer);
+    syncPlayback();
+  };
+
+  const scheduleStart = (): void => {
+    startTimer = window.setTimeout(start, 2200);
+    window.addEventListener('pointerdown', start, { once: true, passive: true });
+    window.addEventListener('keydown', start, { once: true });
+    window.addEventListener('scroll', start, { once: true, passive: true });
+  };
+
   toggle.hidden = false;
   updateButton();
 
   toggle.addEventListener('click', () => {
+    started = true;
+    window.clearTimeout(startTimer);
     if (video.paused) {
       userPaused = false;
       video.play().catch(() => {
@@ -342,6 +364,9 @@ function initVideo(): void {
     }
   });
 
+  video.addEventListener('loadeddata', markFrame);
+  video.addEventListener('playing', markFrame);
+  if (video.readyState >= 2) markFrame();
   video.addEventListener('play', updateButton);
   video.addEventListener('playing', updateButton);
   video.addEventListener('pause', updateButton);
@@ -381,7 +406,11 @@ function initVideo(): void {
     }
   });
 
-  syncPlayback();
+  if (document.readyState === 'complete') {
+    scheduleStart();
+  } else {
+    window.addEventListener('load', scheduleStart, { once: true });
+  }
 }
 
 function initReveals(): void {
@@ -941,6 +970,22 @@ function initHeader(): void {
   window.addEventListener('scroll', onScroll, { passive: true });
 }
 
+function initReleaseRefresh(): void {
+  let requested = false;
+  const refresh = (): void => {
+    if (requested) return;
+    requested = true;
+    updateRelease();
+  };
+  document
+    .querySelectorAll<HTMLElement>('[data-release-link], [data-release-page]')
+    .forEach((link) => {
+      link.addEventListener('pointerenter', refresh, { passive: true });
+      link.addEventListener('pointerdown', refresh, { passive: true });
+      link.addEventListener('focus', refresh);
+    });
+}
+
 function init(): void {
   document.documentElement.classList.add('enhanced');
   initHeader();
@@ -953,7 +998,7 @@ function init(): void {
   initLightbox();
   initCopyButtons();
   initMobileMenu();
-  updateRelease();
+  initReleaseRefresh();
 }
 
 if (document.readyState === 'loading') {

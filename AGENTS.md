@@ -119,7 +119,10 @@ accounts, no logins, no game installation/update management.
   JavaScript; JS enhances tabs, copy buttons, the grid video, latest-release
   metadata, Lenis smooth scrolling, Motion-powered hero/scroll reveals and a
   fullscreen original-image lightbox (Back/Esc/browser back, arrows, focus
-  restore). `site/PRODUCT.md` and `site/DESIGN.md` document the site surface
+  restore). Keep Lighthouse at 100/100/100/100 on mobile and desktop: inline
+  CSS, preload the responsive AVIF/WebP hero poster, optimize icons through
+  Astro, and defer video plus release-metadata requests until idle or user
+  intent. `site/PRODUCT.md` and `site/DESIGN.md` document the site surface
   and design tokens.
 - State lives in XDG dirs; see `AppDirs` in core. JSON files are written
   atomically; settings file is private.

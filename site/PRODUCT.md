@@ -52,15 +52,21 @@ page; no docs subsite, pricing, login or checkout exists. (Inferred.)
 - Download path always works without JavaScript: the primary links point
   directly at the published `v1.1.7` AppImage asset URL (and the release notes
   link at `/releases/latest`); a progressive enhancement fetches the latest
-  GitHub release to fill the AppImage name, size, checksum and direct asset
-  URL.
+  GitHub release on download intent (hover, focus or pointer press) to fill
+  the AppImage name, size, checksum and direct asset URL without making a
+  request during initial page load.
+- Performance baseline: Lighthouse 100/100/100/100 on mobile and desktop. CSS
+  is inlined, the hero poster is a preloaded responsive AVIF/WebP picture,
+  icons are optimized through Astro, and the grid video plus release metadata
+  are deferred until after initial paint or user intent.
 - Runtime honesty: the AppImage does not bundle GTK 4 or Libadwaita and needs
   FUSE (or `--appimage-extract-and-run`); Windows games need `umu-launcher`
   and Steam with a Proton build; the AUR package is prepared in the repo but
   not published, so the site must not present `yay -S rogue-launcher` as live.
 - Existing assets are reused: launcher icon, Google Sans static fonts (SIL
   OFL 1.1, licence shipped), real desktop and Big Picture screenshots, and
-  the desktop grid recording (converted to silent WebM/MP4 with poster).
+  the desktop grid recording (converted to silent WebM/MP4, with a responsive
+  AVIF/WebP poster picture).
 - Public repository and site text are in English.
 - Base path is `/rogue-launcher/`; every internal link and asset must respect
   the Astro `base` setting.
