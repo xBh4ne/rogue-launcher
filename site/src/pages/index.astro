@@ -37,12 +37,12 @@ const description =
 
 /* Static fallback facts; main.ts refreshes them from the GitHub Releases API. */
 const release = {
-  tag: 'v1.1.8',
-  asset: 'RogueLauncher-1.1.8-x86_64.AppImage',
+  tag: 'v1.1.9',
+  asset: 'RogueLauncher-1.1.9-x86_64.AppImage',
   size: '5.3 MiB',
-  sha: 'dc4fcaadfdfba9066c2a2a46b37b9e90944f452f4f168ed7e765c382ebdfcdcc',
-  date: '29 Dec 2026',
-  datetime: '2026-12-29T22:31:13Z',
+  sha: '6f51b9a6425a58dc0eba4418c068d4916ed26d5b53258ef114c1de3d06940ce7',
+  date: '30 Dec 2026',
+  datetime: '2026-12-29T23:01:15Z',
 };
 const downloadUrl = `${repoUrl}/releases/download/${release.tag}/${release.asset}`;
 
@@ -182,7 +182,7 @@ const jsonLd = JSON.stringify({
       applicationCategory: 'UtilitiesApplication',
       applicationSubCategory: 'Game launcher',
       operatingSystem: 'Linux',
-      softwareVersion: '1.1.8',
+      softwareVersion: '1.1.9',
       softwareRequirements: 'GTK 4.22+, Libadwaita 1.9+, FUSE 2 or --appimage-extract-and-run',
       isAccessibleForFree: true,
       license: 'https://www.gnu.org/licenses/gpl-3.0.html',

@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "rogue-launcher"
-version = "1.1.8"
+version = "1.1.9"
 dependencies = [
  "clap",
  "dirs",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "rogue-launcher-core"
-version = "1.1.8"
+version = "1.1.9"
 dependencies = [
  "dirs",
  "image",

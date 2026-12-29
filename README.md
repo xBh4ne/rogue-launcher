@@ -225,11 +225,11 @@ A development package, `rogue-launcher-git`, builds the current `master`
 
 The x86_64 AppImage is attached to the
 [latest release](https://github.com/xBh4ne/rogue-launcher/releases/latest)
-(`RogueLauncher-1.1.8-x86_64.AppImage`).
+(`RogueLauncher-1.1.9-x86_64.AppImage`).
 
 ```sh
-chmod +x RogueLauncher-1.1.8-x86_64.AppImage
-./RogueLauncher-1.1.8-x86_64.AppImage
+chmod +x RogueLauncher-1.1.9-x86_64.AppImage
+./RogueLauncher-1.1.9-x86_64.AppImage
 ```
 
 The AppImage does **not** bundle GTK 4 or Libadwaita: install the runtime
@@ -238,7 +238,7 @@ libraries and the install command for Arch, Debian/Ubuntu and Fedora. Without
 FUSE use:
 
 ```sh
-./RogueLauncher-1.1.8-x86_64.AppImage --appimage-extract-and-run
+./RogueLauncher-1.1.9-x86_64.AppImage --appimage-extract-and-run
 ```
 
 ### From source
