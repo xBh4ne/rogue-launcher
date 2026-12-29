@@ -199,12 +199,26 @@ accounts, no logins, no game installation/update management.
   toggles or cover-size changes via the grid layout callback), and animations
   behind a modal dialog or Big Picture pause. Offscreen animated covers stay
   queued and start automatically when rendered. Playback streams frames from
-  the cache file, so starting a cover costs one frame read instead of loading
-  its whole loop. Decoded frames are
-  cached on disk (`cache/animations`, pruned to 1 GiB) and warmed in the
-  background, so a loop is decoded only when the cover is new and scrolling
-  starts immediately. At most eight covers are decoded at once; a gdk-pixbuf
-  fallback streams frames for files the fast decoders reject. Grid tiles keep a
+  the cache file, so a cached cover costs one frame read to start. When the
+  cache misses (new cover, reset cache or changed file), the first loop streams
+  directly from the decoder to the tile and writes the cache in the same pass;
+  `AnimationReady` is sent with the first frame, so visible animated covers
+  start immediately instead of waiting for the whole loop to decode. Cache
+  misses are prioritized in visible grid order and loading starts on window
+  map with no delay before animations. Decoded frames are cached on disk
+  (`cache/animations`, 1.5 GiB budget), warmed in the background for
+  offscreen covers (skipping caches currently streamed, and cleaning stale
+  temp files), so later starts and scrolling use the cached path. At most
+  eight covers are decoded at once; a gdk-pixbuf fallback streams frames for
+  files the fast decoders reject. Cover resolution follows the global/per-game
+  type and falls back to the other stored kind; only an animated file chosen
+  for display queues playback. Library format v2 triggers a one-time reset of
+  automatic covers for existing libraries: automatic cover files, lookup
+  records, frame cache and tile thumbnails are cleared, manual covers are
+  preserved, and all existing games are quietly refreshed in the background;
+  the pending marker persists until that refresh finishes so an interrupted
+  run resumes on the next start without touching manual covers.
+  Grid tiles keep a
   2:3 cover ratio and show only the game name: no source badge, no wrapping,
   and a marquee scroll on hover when the title is too long. The title is an
   overlay on the bottom of the cover, hidden until hover, over a dark gradient;
@@ -296,7 +310,7 @@ accounts, no logins, no game installation/update management.
   (four panes), while Steam/Epic/Local/Online-fix use the bundled marks instead
   of theme icons, so every install sees the same marks; never rely on the
   `EpicGamesLauncher` or `input-gaming-symbolic` icons from the system theme.
-  At the bottom of the column a dim, left-aligned version button (`v1.1.7`)
+  At the bottom of the column a dim, left-aligned version button (`v1.1.8`)
   opens the About dialog; About is only in the sidebar. Left click launches;
   the small pencil that appears on hover in the top-right opens the editor. The
   grid header keeps the reload action (Ctrl+R) on the content side, so it

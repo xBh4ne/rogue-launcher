@@ -50,7 +50,7 @@ page; no docs subsite, pricing, login or checkout exists. (Inferred.)
 - Real product facts only: no invented benchmarks, testimonials, pricing,
   customer logos or download counts.
 - Download path always works without JavaScript: the primary links point
-  directly at the published `v1.1.7` AppImage asset URL (and the release notes
+  directly at the published `v1.1.8` AppImage asset URL (and the release notes
   link at `/releases/latest`); a progressive enhancement fetches the latest
   GitHub release on download intent (hover, focus or pointer press) to fill
   the AppImage name, size, checksum and direct asset URL without making a
