@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rogue_launcher_core::model::Game;
+use rogue_launcher_core::settings::CoverType;
 use rogue_launcher_core::util;
 
 /// Catalogue of the files in the covers directory, scanned once per rebuild
@@ -107,6 +108,21 @@ pub(crate) fn cover_path_for(index: &CoverIndex, game: &Game, animated: bool) ->
         .or_else(|| game.cover.clone().filter(|path| path.is_file()))
 }
 
+/// Resolves the cover a tile should show for the current settings, applying
+/// the global/per-game display preference and falling back to the other kind
+/// when the wanted one has not been fetched. The boolean is true only when an
+/// animated cover file should actually be played.
+pub(crate) fn cover_for_display(
+    index: &CoverIndex,
+    game: &Game,
+    global: CoverType,
+) -> Option<(PathBuf, bool)> {
+    let wanted_animated = game.desktop_cover_type(global) == CoverType::Animated;
+    let path = cover_path_for(index, game, wanted_animated)?;
+    let animated = wanted_animated && crate::animated::is_animated_path(&path);
+    Some((path, animated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +162,44 @@ mod tests {
         std::fs::remove_file(&animated_path).unwrap();
         let index = CoverIndex::scan(root.path());
         assert_eq!(cover_path_for(&index, &game, true), Some(static_path));
+    }
+
+    #[test]
+    fn global_animated_setting_plays_available_animations_and_falls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let static_path = root.path().join("steam-1-static.jpg");
+        let animated_path = root.path().join("steam-1-animated.webp");
+        std::fs::write(&static_path, b"static").unwrap();
+        std::fs::write(&animated_path, b"animated").unwrap();
+        let mut game = Game::new("steam:1", "Game", Source::Steam, LaunchMode::Steam);
+
+        // Animated global setting: both exist -> animated plays.
+        let index = CoverIndex::scan(root.path());
+        assert_eq!(
+            cover_for_display(&index, &game, CoverType::Animated),
+            Some((animated_path.clone(), true))
+        );
+        // Static global setting: static is chosen and no playback is queued.
+        assert_eq!(
+            cover_for_display(&index, &game, CoverType::Static),
+            Some((static_path.clone(), false))
+        );
+        // Per-game static overrides the global animated setting.
+        game.cover_type = Some(CoverType::Static);
+        assert_eq!(
+            cover_for_display(&index, &game, CoverType::Animated),
+            Some((static_path.clone(), false))
+        );
+        game.cover_type = None;
+
+        // Without an animated file the global animated setting falls back to
+        // the static cover without trying to play it.
+        std::fs::remove_file(&animated_path).unwrap();
+        let index = CoverIndex::scan(root.path());
+        assert_eq!(
+            cover_for_display(&index, &game, CoverType::Animated),
+            Some((static_path, false))
+        );
     }
 
     #[test]

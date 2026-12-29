@@ -26,7 +26,7 @@ use rogue_launcher_core::library::Library;
 use rogue_launcher_core::model::{Game, LaunchMode, Source, meta};
 use rogue_launcher_core::paths::AppDirs;
 use rogue_launcher_core::proton::{self, ProtonInstallation};
-use rogue_launcher_core::settings::{self, CoverSize, CoverType, Settings};
+use rogue_launcher_core::settings::{self, CoverSize, Settings};
 use rogue_launcher_core::sgdb::GridType;
 use rogue_launcher_core::util::{self, ProcessRoot};
 use rogue_launcher_core::winetricks;
@@ -35,7 +35,7 @@ use crate::animated;
 use crate::artwork_fetch::ArtworkFetcher;
 use crate::bigpicture::{self, BigPicture};
 use crate::card_grid;
-use crate::cover_index::{CoverIndex, cover_path_for};
+use crate::cover_index::{CoverIndex, cover_for_display, cover_path_for};
 use crate::cursors;
 use crate::dialogs;
 use crate::game_session;
@@ -292,6 +292,8 @@ pub struct Ui {
     launch_tasks: RefCell<HashMap<String, crate::status::TaskHandle>>,
     remove_tasks: RefCell<HashMap<String, crate::status::TaskHandle>>,
     cover_running: Cell<bool>,
+    /// Set while the one-time existing-game cover refresh is running.
+    cover_reset_refresh: Cell<bool>,
     /// Automatic cover searches stay quiet: they must not steal the progress
     /// panel or show a summary while the user is just adding games.
     cover_quiet: Cell<bool>,
@@ -326,9 +328,6 @@ pub struct Ui {
     pending_order: RefCell<Vec<String>>,
     tile_chunk_scheduled: Cell<bool>,
     animations: RefCell<AnimScheduler>,
-    /// Animations start shortly after the window appears, so decoding heavy
-    /// covers never competes with the first paint.
-    animations_ready: Cell<bool>,
     /// Modal dialogs pause playback so they stay responsive and the GPU is not
     /// busy animating covers nobody can see.
     animations_paused: Cell<u32>,
@@ -390,7 +389,16 @@ pub fn activate(
 
     let loaded_settings = settings::load_settings(&dirs.settings_file());
     let mut loaded_library = Library::open(dirs.library_file());
-    let mut library_dirty = loaded_library.library.normalize_launch_modes() > 0;
+    let reset_existing_covers = loaded_library.covers_reset;
+    let mut library_dirty =
+        loaded_library.library.normalize_launch_modes() > 0 || reset_existing_covers;
+    if reset_existing_covers {
+        let cleared = covers::reset_existing_covers(&dirs, &mut loaded_library.library);
+        tracing::info!(
+            "reset automatic covers for existing games ({cleared} library entries cleared)"
+        );
+    }
+    let refresh_existing_covers = loaded_library.library.cover_reset_pending();
     // A folder removed from the settings while the launcher was closed must
     // hide its games on the next start, without waiting for a manual rescan.
     if loaded_settings.settings.scan_local {
@@ -731,6 +739,7 @@ pub fn activate(
         launch_tasks: RefCell::new(HashMap::new()),
         remove_tasks: RefCell::new(HashMap::new()),
         cover_running: Cell::new(false),
+        cover_reset_refresh: Cell::new(false),
         cover_quiet: Cell::new(false),
         pending_auto_covers: RefCell::new(Vec::new()),
         cover_sources: RefCell::new(None),
@@ -750,7 +759,6 @@ pub fn activate(
         pending_order: RefCell::new(Vec::new()),
         tile_chunk_scheduled: Cell::new(false),
         animations: RefCell::new(AnimScheduler::default()),
-        animations_ready: Cell::new(false),
         animations_paused: Cell::new(0),
         paused_animation_keys: RefCell::new(Vec::new()),
         retune_throttle: RefCell::new(None),
@@ -807,22 +815,13 @@ pub fn activate(
         bigpicture::enter(&ui);
     }
     ui.sync_desktop_entries();
-    {
-        let cache = ui.anim_cache_dir.clone();
-        let (width, height) = cover_dims(ui.state.borrow().settings.cover_size);
-        let scale = ui.thumb_scale();
-        std::thread::spawn(move || {
-            animated::prune_animation_cache(&cache, Some((width * scale, height * scale)));
-        });
+    if refresh_existing_covers {
+        schedule_cover_reset_refresh(ui.clone(), 120);
     }
-    let ui_animations = ui.clone();
-    glib::timeout_add_local_once(Duration::from_millis(150), move || {
-        ui_animations.animations_ready.set(true);
-        ui_animations.retune_animations();
-    });
     // Warm the decoded animation cache in the background for covers that are
-    // not on screen yet. Playback stays limited to what is visible; only the
-    // expensive decode is done ahead of time so scrolling starts immediately.
+    // not on screen yet. Visible covers stream immediately from their source
+    // when uncached; the warmer fills the cache for later starts and prunes
+    // stale frame files once playback is already underway.
     let ui_warm = ui.clone();
     glib::timeout_add_local_once(Duration::from_secs(3), move || {
         if ui_warm.big_picture().is_some_and(|bp| bp.is_active()) {
@@ -836,12 +835,7 @@ pub fn activate(
             let index = ui_warm.cover_index.borrow();
             let mut paths = Vec::new();
             for game in state.library.games() {
-                if game.desktop_cover_type(global) != CoverType::Animated {
-                    continue;
-                }
-                if let Some(path) = cover_path_for(&index, game, true)
-                    && animated::is_animated_path(&path)
-                {
+                if let Some((path, true)) = cover_for_display(&index, game, global) {
                     paths.push(path);
                 }
             }
@@ -931,7 +925,50 @@ pub fn activate(
     *ui.job_watch.borrow_mut() = watch;
 }
 
+/// Schedules the quiet background reload of existing covers after the
+/// one-time reset. If another cover update is running, it retries until the
+/// slot is free. The pending flag stays on disk across restarts.
+fn schedule_cover_reset_refresh(ui: Rc<Ui>, delay_ms: u64) {
+    glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+        if ui.cover_running.get() {
+            schedule_cover_reset_refresh(ui, 250);
+            return;
+        }
+        let games = ui.state.borrow().library.games().to_vec();
+        if games.is_empty() {
+            ui.finish_cover_reset();
+            return;
+        }
+        tracing::info!(
+            "reloading covers for {} existing games after the reset",
+            games.len()
+        );
+        ui.cover_reset_refresh.set(true);
+        // Quiet background refresh: existing games without a valid automatic
+        // record get both cover kinds again, while the global setting decides
+        // what plays. Manual covers are skipped by should_query.
+        ui.start_cover_download(games, false, true, true);
+        if !ui.cover_running.get() {
+            ui.cover_reset_refresh.set(false);
+            ui.finish_cover_reset();
+        }
+    });
+}
+
 impl Ui {
+    /// Clears the persisted one-time cover-reset marker after its background
+    /// refresh completed (or had nothing left to query).
+    fn finish_cover_reset(&self) {
+        let mut state = self.state.borrow_mut();
+        if !state.library.cover_reset_pending() {
+            return;
+        }
+        state.library.set_cover_reset_pending(false);
+        if let Err(error) = state.library.save() {
+            tracing::error!("could not save the library after the cover reset: {error}");
+        }
+    }
+
     /// Applies pending status events and refreshes the floating pill.
     /// A one-shot timer is armed only when the model has a real deadline:
     /// a hidden pill keeps no source and therefore no idle wakeup.
@@ -1293,6 +1330,10 @@ impl Ui {
             self.grid
                 .connect_layout_changed(move || ui.schedule_retune());
         }
+        // Start loading covers as soon as the window is actually mapped instead
+        // of waiting for a polling timer.
+        let ui = self.clone();
+        self.window.connect_map(move |_| ui.queue_cover_loads());
 
         let ui = self.clone();
         self.empty_add
@@ -1400,12 +1441,15 @@ impl Ui {
         // Tiles are created once and then reused: switching category or
         // searching only re-filters and re-sorts them, so no cover is decoded
         // again and scrolling position survives.
-        self.sync_tiles();
+        // Compute the visible order first so missing tiles (and therefore
+        // covers) are built top-to-bottom in the order the user sees them.
         self.rebuild_view();
-        self.update_category_counts();
         let ordered = self.ordered_visible();
+        self.sync_tiles(&ordered);
+        self.update_category_counts();
         *self.pending_order.borrow_mut() = ordered.clone();
         self.apply_grid_order(&ordered);
+        self.prioritize_pending_covers(&ordered);
 
         let count = self
             .view
@@ -1604,11 +1648,11 @@ impl Ui {
             .is_some_and(|entry| entry.visible)
     }
 
-    fn sync_tiles(self: &Rc<Self>) {
+    fn sync_tiles(self: &Rc<Self>, ordered: &[String]) {
         // One pass over the library: collect new tiles and stale ids, and
         // keep labels in sync on the way. (This used to be three passes,
         // each cloning ids or whole games, on every keystroke.)
-        let (additions, stale): (Vec<String>, Vec<String>) = {
+        let (mut additions, stale): (Vec<String>, Vec<String>) = {
             let state = self.state.borrow();
             let tiles = self.tiles.borrow();
             let games = state.library.games();
@@ -1635,6 +1679,12 @@ impl Ui {
                 .collect();
             (additions, stale)
         };
+        let rank: HashMap<&str, usize> = ordered
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+        additions.sort_by_key(|id| rank.get(id.as_str()).copied().unwrap_or(usize::MAX));
         for id in stale {
             if let Some(tile) = self.tiles.borrow_mut().remove(&id) {
                 // Stop any animation worker still streaming a tile that is gone.
@@ -1708,15 +1758,13 @@ impl Ui {
     /// the cached directory index, so no `read_dir` runs per tile.
     pub(crate) fn enqueue_cover(&self, target: CoverTarget, game: &Game) {
         let global = self.state.borrow().settings.cover_type;
-        let animated_setting = game.desktop_cover_type(global) == CoverType::Animated;
         let desired = {
             let index = self.cover_index.borrow();
-            cover_path_for(&index, game, animated_setting)
+            cover_for_display(&index, game, global)
         };
-        let Some(path) = desired else {
+        let Some((path, animated)) = desired else {
             return;
         };
-        let animated = animated_setting && animated::is_animated_path(&path);
         let mut pending = self.pending_covers.borrow_mut();
         let item = PendingCover {
             target: target.clone(),
@@ -1730,14 +1778,33 @@ impl Ui {
         }
     }
 
+    /// Moves covers that are still waiting for their turn to the front in the
+    /// current display order, so the visible top rows load first after a
+    /// filter change or a rebuild.
+    fn prioritize_pending_covers(&self, ordered: &[String]) {
+        let rank: HashMap<&str, usize> = ordered
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+        let mut pending = self.pending_covers.borrow_mut();
+        if pending.len() < 2 {
+            return;
+        }
+        let mut items: Vec<PendingCover> = pending.drain(..).collect();
+        items.sort_by_key(|item| match &item.target {
+            CoverTarget::Grid(id) => rank.get(id.as_str()).copied().unwrap_or(usize::MAX),
+            CoverTarget::BigPicture(_) => usize::MAX,
+        });
+        pending.extend(items);
+    }
+
     /// Hands covers to GTK a few at a time so startup and scrolling stay
     /// responsive even with hundreds of games.
     pub fn queue_cover_loads(self: &Rc<Self>) {
-        // Nothing can be seen before the window is mapped, and the scale
-        // factor (and therefore the thumbnail size) is only reliable then.
+        // Nothing can be seen before the window is mapped: the map signal
+        // calls this again with the real scale factor and layout available.
         if !self.window.is_mapped() {
-            let ui = self.clone();
-            glib::timeout_add_local_once(Duration::from_millis(20), move || ui.queue_cover_loads());
             return;
         }
         let mut batch = Vec::with_capacity(COVERS_PER_TICK);
@@ -1776,7 +1843,6 @@ impl Ui {
             };
             (game, state.settings.cover_type)
         };
-        let animated_setting = game.desktop_cover_type(global) == CoverType::Animated;
         // A rename changes the sort order in both presentation layers. Covers
         // and other metadata only refresh the affected game, so a full cover
         // update never rebuilds the whole Big Picture list.
@@ -1806,14 +1872,10 @@ impl Ui {
 
         let desired = {
             let index = self.cover_index.borrow();
-            cover_path_for(&index, &game, animated_setting)
+            cover_for_display(&index, &game, global)
         };
-        let animated = animated_setting
-            && desired
-                .as_ref()
-                .is_some_and(|path| animated::is_animated_path(path));
         match desired {
-            Some(path) => self.load_cover(game_id, path, animated),
+            Some((path, animated)) => self.load_cover(game_id, path, animated),
             None => self.clear_cover(game_id),
         }
     }
@@ -1838,7 +1900,7 @@ impl Ui {
     /// Paths are resolved in one pass under a single state/index borrow
     /// instead of cloning each game and re-borrowing twice per tile.
     pub fn reload_all_covers(self: &Rc<Self>) {
-        let resolved: Vec<(String, Option<PathBuf>, bool)> = {
+        let resolved: Vec<(String, Option<(PathBuf, bool)>)> = {
             let state = self.state.borrow();
             let index = self.cover_index.borrow();
             let tiles = self.tiles.borrow();
@@ -1848,18 +1910,10 @@ impl Ui {
                 .games()
                 .iter()
                 .filter(|game| tiles.contains_key(&game.id))
-                .map(|game| {
-                    let animated_setting = game.desktop_cover_type(global) == CoverType::Animated;
-                    let desired = cover_path_for(&index, game, animated_setting);
-                    let animated = animated_setting
-                        && desired
-                            .as_ref()
-                            .is_some_and(|path| animated::is_animated_path(path));
-                    (game.id.clone(), desired, animated)
-                })
+                .map(|game| (game.id.clone(), cover_for_display(&index, game, global)))
                 .collect()
         };
-        for (id, desired, animated) in resolved {
+        for (id, desired) in resolved {
             if let Some(tile) = self.tiles.borrow().get(&id) {
                 *tile.cover_path.borrow_mut() = None;
                 tile.animated.set(false);
@@ -1870,7 +1924,7 @@ impl Ui {
             }
             bigpicture::cover_changed(self, &id);
             match desired {
-                Some(path) => self.load_cover(&id, path, animated),
+                Some((path, animated)) => self.load_cover(&id, path, animated),
                 None => self.clear_cover(&id),
             }
         }
@@ -1969,7 +2023,7 @@ impl Ui {
     }
 
     fn pump_animations(self: &Rc<Self>) {
-        if !self.animations_ready.get() || self.animations_paused.get() > 0 {
+        if self.animations_paused.get() > 0 {
             return;
         }
         loop {
@@ -3536,7 +3590,13 @@ impl Ui {
             }
             Job::CoverSummary(summary) => {
                 let quiet = self.cover_quiet.replace(false);
+                let reset_refresh = self.cover_reset_refresh.replace(false);
                 self.cover_running.set(false);
+                if reset_refresh && !summary.cancelled && summary.errors == 0 {
+                    // Everything remaining was either fetched or definitively
+                    // absent; errors keep the pending flag for the next start.
+                    self.finish_cover_reset();
+                }
                 if let Some(task) = self.cover_task.borrow_mut().take() {
                     let lang = self.lang();
                     if summary.cancelled {

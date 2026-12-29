@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::fsutil::write_atomic;
 use crate::model::{Game, MergeStats, Source, meta};
 
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LibraryFile {
@@ -20,6 +20,10 @@ struct LibraryFile {
     last_scan: Option<i64>,
     #[serde(default)]
     games: Vec<Game>,
+    /// A one-time reset of automatic covers is still being refreshed; kept
+    /// until the background pass finishes so an interrupted run resumes.
+    #[serde(default)]
+    cover_reset_pending: bool,
 }
 
 impl Default for LibraryFile {
@@ -29,6 +33,7 @@ impl Default for LibraryFile {
             ignored: BTreeSet::new(),
             last_scan: None,
             games: Vec::new(),
+            cover_reset_pending: false,
         }
     }
 }
@@ -37,6 +42,9 @@ impl Default for LibraryFile {
 pub struct LoadedLibrary {
     pub library: Library,
     pub warning: Option<String>,
+    /// The file came from a version before the one-time existing-game cover
+    /// reset; the caller should reset covers and save the migrated library.
+    pub covers_reset: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -51,10 +59,12 @@ impl Library {
         match fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<LibraryFile>(&text) {
                 Ok(mut file) => {
+                    let covers_reset = file.version < FORMAT_VERSION;
                     file.version = FORMAT_VERSION;
                     LoadedLibrary {
                         library: Self { path, file },
                         warning: None,
+                        covers_reset,
                     }
                 }
                 Err(error) => {
@@ -70,6 +80,7 @@ impl Library {
                             file: LibraryFile::default(),
                         },
                         warning: Some(format!("library.json is invalid: {error}{backup_note}")),
+                        covers_reset: false,
                     }
                 }
             },
@@ -79,6 +90,7 @@ impl Library {
                     file: LibraryFile::default(),
                 },
                 warning: None,
+                covers_reset: false,
             },
             Err(error) => LoadedLibrary {
                 library: Self {
@@ -86,6 +98,7 @@ impl Library {
                     file: LibraryFile::default(),
                 },
                 warning: Some(format!("could not read library.json: {error}")),
+                covers_reset: false,
             },
         }
     }
@@ -251,6 +264,14 @@ impl Library {
 
     pub fn last_scan(&self) -> Option<i64> {
         self.file.last_scan
+    }
+
+    pub fn cover_reset_pending(&self) -> bool {
+        self.file.cover_reset_pending
+    }
+
+    pub fn set_cover_reset_pending(&mut self, pending: bool) {
+        self.file.cover_reset_pending = pending;
     }
 
     /// Drops Steam/Epic games whose install folder disappeared. Only sources
@@ -489,6 +510,28 @@ mod tests {
         let mut game = Game::new(id, name, Source::Steam, LaunchMode::Steam);
         game.app_id = Some(id.trim_start_matches("steam:").to_string());
         game
+    }
+
+    #[test]
+    fn old_library_requests_one_time_cover_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        let mut game = steam_game("steam:1", "Steam");
+        game.cover = Some(dir.path().join("cover.jpg"));
+        let file = LibraryFile {
+            version: 1,
+            ignored: BTreeSet::new(),
+            last_scan: None,
+            games: vec![game],
+            cover_reset_pending: false,
+        };
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+        let loaded = Library::open(&path);
+        assert!(loaded.covers_reset);
+        loaded.library.save().unwrap();
+        let reopened = Library::open(&path);
+        assert!(!reopened.covers_reset);
     }
 
     #[test]

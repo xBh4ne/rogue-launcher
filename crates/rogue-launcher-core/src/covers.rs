@@ -6,12 +6,15 @@
 //! user can switch the display mode without downloading them again.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::cover_sources::{CoverSources, sources_file};
 use crate::fsutil::write_atomic;
+use crate::library::Library;
 use crate::model::Game;
 use crate::paths::AppDirs;
 use crate::sgdb::{GridType, SgdbError};
@@ -350,6 +353,68 @@ pub fn remove_kind(dirs: &AppDirs, game_id: &str, kind: GridType) {
     remove_cover_kinds(dirs, game_id, &[kind]);
 }
 
+fn clear_directory(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Resets automatic covers for every existing game so the caller can query
+/// them again from scratch. Manual selections and their files are preserved;
+/// stale automatic files, lookup records, frame caches and thumbnails are
+/// removed. Returns how many library entries lost their cover path.
+pub fn reset_existing_covers(dirs: &AppDirs, library: &mut Library) -> usize {
+    let mut sources = CoverSources::open(sources_file(dirs));
+    let manual: HashMap<String, PathBuf> = sources
+        .entries()
+        .iter()
+        .filter(|entry| entry.manual && entry.local_path.is_file())
+        .map(|entry| (entry.game_id.clone(), entry.local_path.clone()))
+        .collect();
+    let keep: HashSet<&PathBuf> = manual.values().collect();
+    sources.remove_automatic();
+    let _ = sources.save();
+
+    if let Ok(entries) = fs::read_dir(dirs.covers_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && !keep.contains(&path) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    let mut cleared = 0usize;
+    for game in library.games_mut() {
+        match manual.get(&game.id) {
+            Some(path) => {
+                if game.cover.as_ref() != Some(path) {
+                    game.cover = Some(path.clone());
+                    cleared += 1;
+                }
+            }
+            None => {
+                if game.cover.take().is_some() {
+                    cleared += 1;
+                }
+            }
+        }
+    }
+    library.set_cover_reset_pending(true);
+
+    clear_directory(&dirs.animation_cache_dir());
+    clear_directory(&dirs.cover_thumbs_dir());
+    cleared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +571,81 @@ mod tests {
         assert!(other.is_file());
         assert!(remove_custom_cover(&dirs, "local:one", &second));
         assert!(custom_covers(&dirs, "local:one").is_empty());
+    }
+
+    #[test]
+    fn reset_existing_covers_removes_automatic_art_and_keeps_manual() {
+        use crate::cover_sources::{CoverOutcome, CoverSources, sources_file};
+        use crate::model::{LaunchMode, Source};
+        use crate::providers::ProviderKind;
+
+        let root = tempfile::tempdir().unwrap();
+        let dirs = crate::paths::AppDirs::from_root(root.path());
+        fs::create_dir_all(dirs.covers_dir()).unwrap();
+        let auto_static = dirs
+            .covers_dir()
+            .join(cover_file("steam:1", GridType::Static, "jpg"));
+        let auto_animated =
+            dirs.covers_dir()
+                .join(cover_file("steam:1", GridType::Animated, "webp"));
+        let manual = dirs
+            .covers_dir()
+            .join(cover_file("steam:2", GridType::Static, "png"));
+        for path in [&auto_static, &auto_animated, &manual] {
+            fs::write(path, b"x").unwrap();
+        }
+        fs::create_dir_all(dirs.animation_cache_dir()).unwrap();
+        fs::write(dirs.animation_cache_dir().join("old.lxa"), b"x").unwrap();
+        fs::create_dir_all(dirs.cover_thumbs_dir()).unwrap();
+        fs::write(dirs.cover_thumbs_dir().join("old.jpg"), b"x").unwrap();
+
+        let mut sources = CoverSources::open(sources_file(&dirs));
+        sources.record_found(
+            "steam:1",
+            ProviderKind::Steam,
+            "https://example.invalid/one.jpg",
+            &auto_static,
+            "1",
+        );
+        sources.record_manual("steam:2", &manual);
+        sources.record_missing("steam:3", CoverOutcome::NotFound);
+        sources.save().unwrap();
+
+        let mut library = Library::open(dirs.library_file()).library;
+        let mut auto_game = Game::new("steam:1", "Auto", Source::Steam, LaunchMode::Steam);
+        auto_game.cover = Some(auto_static.clone());
+        let mut manual_game = Game::new("steam:2", "Manual", Source::Steam, LaunchMode::Steam);
+        manual_game.cover = None;
+        let mut missing_game = Game::new("steam:3", "Missing", Source::Steam, LaunchMode::Steam);
+        missing_game.cover = Some(dir_path_for(&dirs, "steam:3"));
+        library
+            .games_mut()
+            .extend([auto_game, manual_game, missing_game]);
+
+        let cleared = reset_existing_covers(&dirs, &mut library);
+        assert_eq!(cleared, 3);
+        assert!(library.cover_reset_pending());
+        assert!(!auto_static.exists());
+        assert!(!auto_animated.exists());
+        assert!(manual.is_file());
+        assert_eq!(library.game("steam:1").unwrap().cover, None);
+        assert_eq!(
+            library.game("steam:2").unwrap().cover.as_deref(),
+            Some(manual.as_path())
+        );
+        assert_eq!(library.game("steam:3").unwrap().cover, None);
+        assert!(!dirs.animation_cache_dir().join("old.lxa").exists());
+        assert!(!dirs.cover_thumbs_dir().join("old.jpg").exists());
+
+        let after = CoverSources::open(sources_file(&dirs));
+        assert!(after.get("steam:1").is_none());
+        assert!(after.get("steam:3").is_none());
+        assert!(after.is_manual("steam:2"));
+    }
+
+    fn dir_path_for(dirs: &crate::paths::AppDirs, game_id: &str) -> PathBuf {
+        dirs.covers_dir()
+            .join(cover_file(game_id, GridType::Static, "jpg"))
     }
 
     #[test]

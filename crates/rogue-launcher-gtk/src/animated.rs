@@ -14,12 +14,12 @@
 //! clock in a decode loop stores duplicate frames and makes animations look
 //! frozen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use gtk::gdk::{MemoryFormat, MemoryTexture};
@@ -47,6 +47,35 @@ const MAX_CACHED_FRAMES: u32 = 20_000;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_BUILDS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Marks a frame cache that a worker is currently streaming and writing, so
+/// the background warmer does not decode the same cover in parallel.
+struct ActiveBuildGuard(PathBuf);
+
+impl ActiveBuildGuard {
+    fn acquire(path: PathBuf) -> Self {
+        if let Ok(mut active) = ACTIVE_BUILDS.lock() {
+            active.insert(path.clone());
+        }
+        Self(path)
+    }
+}
+
+impl Drop for ActiveBuildGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = ACTIVE_BUILDS.lock() {
+            active.remove(&self.0);
+        }
+    }
+}
+
+fn build_active(path: &Path) -> bool {
+    ACTIVE_BUILDS
+        .lock()
+        .is_ok_and(|active| active.contains(path))
+}
 
 /// Unique id for one animation worker, used by the UI to release its budget
 /// slot when the worker exits.
@@ -208,21 +237,12 @@ pub fn spawn_with_fps_limit(
         let Some(cache) = cache_file(&cache_dir, &path, width, height) else {
             return;
         };
-        if cache_index(&cache, width, height).is_none()
-            && !decode_to_cache(&path, width, height, &generation, my_generation, &cache)
-        {
-            // Last resort for files the fast decoders reject: stream frames
-            // from gdk-pixbuf so the cover still animates.
-            tracing::debug!(
-                "animation {} decoded with the gdk-pixbuf fallback",
-                path.display()
-            );
+        if let Some(index) = cache_index(&cache, width, height) {
             let _ = tx.send(Job::AnimationReady { token });
-            play_gdk_animation(
+            play_cached(
                 &game_id,
-                &path,
-                width,
-                height,
+                &cache,
+                &index,
                 &generation,
                 my_generation,
                 &tx,
@@ -230,14 +250,64 @@ pub fn spawn_with_fps_limit(
             );
             return;
         }
-        let Some(index) = cache_index(&cache, width, height) else {
+
+        // No decoded cache yet: start playing the first loop straight from the
+        // decoder instead of waiting for the entire animation to be decoded.
+        // The same pass writes the frame cache, so later starts hit the fast
+        // cached path above.
+        let active = ActiveBuildGuard::acquire(cache.clone());
+        let mut ready_sent = false;
+        let mut streamed = false;
+        if let Some(kind) = image_animation(&path) {
+            match stream_live_and_cache(
+                &game_id,
+                &path,
+                kind,
+                width,
+                height,
+                &generation,
+                my_generation,
+                &tx,
+                max_fps,
+                &cache,
+                token,
+                &mut ready_sent,
+            ) {
+                Ok(()) => streamed = true,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return,
+                Err(error) => {
+                    tracing::debug!("animation {} live stream failed: {error}", path.display());
+                }
+            }
+        }
+        drop(active);
+        if streamed && let Some(index) = cache_index(&cache, width, height) {
+            if !ready_sent {
+                let _ = tx.send(Job::AnimationReady { token });
+            }
+            play_cached(
+                &game_id,
+                &cache,
+                &index,
+                &generation,
+                my_generation,
+                &tx,
+                max_fps,
+            );
             return;
-        };
-        let _ = tx.send(Job::AnimationReady { token });
-        play_cached(
+        }
+        if !ready_sent {
+            let _ = tx.send(Job::AnimationReady { token });
+        }
+        tracing::debug!(
+            "animation {} decoded with the gdk-pixbuf fallback",
+            path.display()
+        );
+        play_gdk_animation(
             &game_id,
-            &cache,
-            &index,
+            &path,
+            width,
+            height,
             &generation,
             my_generation,
             &tx,
@@ -323,6 +393,349 @@ pub fn texture_for(frame: CoverFrame) -> Option<MemoryTexture> {
         &frame.bytes,
         frame.stride,
     ))
+}
+
+/// Writes a frame cache incrementally while the worker streams its first loop
+/// to the UI. Dropping it before [`Self::finish`] removes the incomplete file.
+struct CacheFileWriter {
+    tmp: PathBuf,
+    cache: PathBuf,
+    writer: Option<BufWriter<File>>,
+    state: CacheWriteState,
+    width: i32,
+    height: i32,
+    finished: bool,
+}
+
+impl CacheFileWriter {
+    fn create(cache: &Path, width: i32, height: i32) -> std::io::Result<Self> {
+        let dir = cache.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "animation cache path has no parent",
+            )
+        })?;
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(
+            ".{}.{}.{}.tmp",
+            cache
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("animation"),
+            std::process::id(),
+            NEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = File::create(&tmp)?;
+        let mut writer = BufWriter::new(file);
+        let header = (|| -> std::io::Result<()> {
+            writer.write_all(CACHE_MAGIC)?;
+            writer.write_all(&[CACHE_VERSION, 0])?;
+            // width, height, stride and frame count are patched in finish().
+            writer.write_all(&[0u8; 16])
+        })();
+        if let Err(error) = header {
+            let _ = fs::remove_file(&tmp);
+            return Err(error);
+        }
+        Ok(Self {
+            tmp,
+            cache: cache.to_path_buf(),
+            writer: Some(writer),
+            state: CacheWriteState::default(),
+            width,
+            height,
+            finished: false,
+        })
+    }
+
+    fn write_frame(
+        &mut self,
+        pixels: &[u8],
+        stride: usize,
+        has_alpha: bool,
+        delay: Duration,
+    ) -> std::io::Result<()> {
+        let writer = self
+            .writer
+            .as_mut()
+            .expect("cache writer is open until finish");
+        write_frame(writer, pixels, stride, has_alpha, delay, &mut self.state)
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
+        if self.state.count == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "animation has no frames",
+            ));
+        }
+        let mut writer = self
+            .writer
+            .take()
+            .expect("cache writer is open until finish");
+        writer.flush()?;
+        writer.seek(SeekFrom::Start(5))?;
+        writer.write_all(&[u8::from(self.state.has_alpha)])?;
+        writer.write_all(&(self.width as u32).to_le_bytes())?;
+        writer.write_all(&(self.height as u32).to_le_bytes())?;
+        writer.write_all(&(self.state.stride as u32).to_le_bytes())?;
+        writer.write_all(&self.state.count.to_le_bytes())?;
+        writer.flush()?;
+        drop(writer);
+        fs::rename(&self.tmp, &self.cache)?;
+        self.finished = true;
+        maintain_after_save(&self.cache, self.width, self.height);
+        Ok(())
+    }
+}
+
+impl Drop for CacheFileWriter {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.writer.take();
+        let _ = fs::remove_file(&self.tmp);
+    }
+}
+
+fn maintain_after_save(cache: &Path, width: i32, height: i32) {
+    if SAVE_COUNTER
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(PRUNE_EVERY)
+        && let Some(dir) = cache.parent()
+    {
+        // Only the current animation size is useful; stale sizes from an
+        // older cover-size setting must not consume the cache budget.
+        prune_cache(dir, CACHE_MAX_BYTES, Some((width, height)));
+    }
+}
+
+/// Streams the first loop directly to the UI while writing the decoded frame
+/// cache. The worker sends `AnimationReady` with the first frame, so playback
+/// starts immediately even on a cache miss; later loops use [`play_cached`].
+#[allow(clippy::too_many_arguments)]
+fn stream_live_and_cache(
+    game_id: &str,
+    source: &Path,
+    kind: ImageAnimation,
+    width: i32,
+    height: i32,
+    generation: &Arc<AtomicU64>,
+    my_generation: u64,
+    tx: &Sender,
+    max_fps: u32,
+    cache: &Path,
+    token: u64,
+    ready_sent: &mut bool,
+) -> std::io::Result<()> {
+    match kind {
+        ImageAnimation::WebP => stream_webp_live(
+            game_id,
+            source,
+            width,
+            height,
+            generation,
+            my_generation,
+            tx,
+            max_fps,
+            cache,
+            token,
+            ready_sent,
+        ),
+        ImageAnimation::Gif | ImageAnimation::Apng => stream_image_live(
+            game_id,
+            source,
+            kind,
+            width,
+            height,
+            generation,
+            my_generation,
+            tx,
+            max_fps,
+            cache,
+            token,
+            ready_sent,
+        ),
+    }
+}
+
+fn announce_ready(tx: &Sender, token: u64, ready_sent: &mut bool) -> std::io::Result<()> {
+    if !*ready_sent {
+        tx.send(Job::AnimationReady { token })
+            .map_err(|_| interrupted())?;
+        *ready_sent = true;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_webp_live(
+    game_id: &str,
+    source: &Path,
+    width: i32,
+    height: i32,
+    generation: &Arc<AtomicU64>,
+    my_generation: u64,
+    tx: &Sender,
+    max_fps: u32,
+    cache_path: &Path,
+    token: u64,
+    ready_sent: &mut bool,
+) -> std::io::Result<()> {
+    let file_bytes = fs::read(source)?;
+    let total = image_webp::WebPDecoder::new(Cursor::new(file_bytes.as_slice()))
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?
+        .num_frames() as usize;
+    if total == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "no WebP frames",
+        ));
+    }
+    let loader = PixbufLoader::new();
+    loader.connect_size_prepared(move |loader, _, _| {
+        loader.set_size(width, height);
+    });
+    loader
+        .write(&file_bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+    loader
+        .close()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))?;
+    let animation = loader
+        .animation()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no WebP animation"))?;
+    let mut cache = CacheFileWriter::create(cache_path, width, height)?;
+    let mut clock = SystemTime::now();
+    let iter = animation.iter(Some(clock));
+    for index in 0..total {
+        if generation.load(Ordering::SeqCst) != my_generation {
+            return Err(interrupted());
+        }
+        let started = Instant::now();
+        let pixbuf = iter.pixbuf();
+        let delay = iter
+            .delay_time()
+            .unwrap_or(Duration::from_millis(100))
+            .max(Duration::from_millis(1));
+        let (bytes, stride, has_alpha) = pixbuf_bytes(&pixbuf, width, height)?;
+        announce_ready(tx, token, ready_sent)?;
+        cache.write_frame(bytes.as_ref(), stride, has_alpha, delay)?;
+        if tx
+            .send(Job::CoverFrame(CoverFrame {
+                game_id: game_id.to_string(),
+                generation: my_generation,
+                width,
+                height,
+                stride,
+                has_alpha,
+                bytes,
+            }))
+            .is_err()
+        {
+            return Err(interrupted());
+        }
+        if index + 1 < total {
+            clock += delay + Duration::from_millis(1);
+            iter.advance(clock);
+        }
+        let wait = playback_delay(delay, max_fps).saturating_sub(started.elapsed());
+        if !wait.is_zero() && !sleep_until_stopped(wait, generation, my_generation) {
+            return Err(interrupted());
+        }
+    }
+    cache.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_image_live(
+    game_id: &str,
+    source: &Path,
+    kind: ImageAnimation,
+    width: i32,
+    height: i32,
+    generation: &Arc<AtomicU64>,
+    my_generation: u64,
+    tx: &Sender,
+    max_fps: u32,
+    cache_path: &Path,
+    token: u64,
+    ready_sent: &mut bool,
+) -> std::io::Result<()> {
+    let file = BufReader::new(File::open(source)?);
+    let frames: Box<dyn Iterator<Item = image::ImageResult<image::Frame>>> = match kind {
+        ImageAnimation::Gif => Box::new(
+            GifDecoder::new(file)
+                .map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+                })?
+                .into_frames(),
+        ),
+        ImageAnimation::Apng => Box::new(
+            PngDecoder::new(file)
+                .map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+                })?
+                .apng()
+                .map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+                })?
+                .into_frames(),
+        ),
+        ImageAnimation::WebP => unreachable!(),
+    };
+    let mut cache = CacheFileWriter::create(cache_path, width, height)?;
+    let mut count = 0usize;
+    for frame in frames {
+        if generation.load(Ordering::SeqCst) != my_generation {
+            return Err(interrupted());
+        }
+        let started = Instant::now();
+        let frame = frame.map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string())
+        })?;
+        let (numerator, denominator) = frame.delay().numer_denom_ms();
+        let delay_ms = if denominator == 0 {
+            100
+        } else {
+            (u64::from(numerator) / u64::from(denominator)).max(1)
+        };
+        let delay = Duration::from_millis(delay_ms);
+        let buffer = frame.into_buffer();
+        let resized =
+            image::imageops::resize(&buffer, width as u32, height as u32, FilterType::Triangle);
+        let stride = width as usize * 4;
+        announce_ready(tx, token, ready_sent)?;
+        cache.write_frame(resized.as_raw(), stride, true, delay)?;
+        let bytes = glib::Bytes::from_owned(resized.into_raw());
+        if tx
+            .send(Job::CoverFrame(CoverFrame {
+                game_id: game_id.to_string(),
+                generation: my_generation,
+                width,
+                height,
+                stride,
+                has_alpha: true,
+                bytes,
+            }))
+            .is_err()
+        {
+            return Err(interrupted());
+        }
+        count += 1;
+        let wait = playback_delay(delay, max_fps).saturating_sub(started.elapsed());
+        if !wait.is_zero() && !sleep_until_stopped(wait, generation, my_generation) {
+            return Err(interrupted());
+        }
+    }
+    if count == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "animation has no frames",
+        ));
+    }
+    cache.finish()
 }
 
 // ---------------------------------------------------------------------------
@@ -665,14 +1078,14 @@ fn cache_index(path: &Path, width: i32, height: i32) -> Option<CacheIndex> {
 /// Pre-decodes animated covers into the frame cache without playing them.
 /// Called once in the background after startup so scrolling to a different
 /// part of the library finds ready frames instead of a static thumbnail while
-/// a multi-megabyte loop is decoded.
+/// a multi-megabyte loop is decoded immediately on demand.
 pub fn warm_cache(cache_dir: PathBuf, sources: Vec<PathBuf>, width: i32, height: i32) {
     if width <= 0 || height <= 0 {
         return;
     }
     // Drop caches for other tile sizes before warming: with several stale
     // sizes the 1 GiB budget would evict the frames that are actually used.
-    prune_cache(&cache_dir, CACHE_MAX_BYTES, Some((width, height)));
+    prune_animation_cache(&cache_dir, Some((width, height)));
     let mut warmed = 0usize;
     let mut checked = 0usize;
     for source in sources {
@@ -684,9 +1097,10 @@ pub fn warm_cache(cache_dir: PathBuf, sources: Vec<PathBuf>, width: i32, height:
         let Some(cache) = cache_file(&cache_dir, &source, width, height) else {
             continue;
         };
-        if cache_index(&cache, width, height).is_some() {
+        if build_active(&cache) || cache_index(&cache, width, height).is_some() {
             continue;
         }
+        let _active = ActiveBuildGuard::acquire(cache.clone());
         let generation = Arc::new(AtomicU64::new(0));
         if decode_to_cache(&source, width, height, &generation, 0, &cache) {
             warmed += 1;
@@ -727,6 +1141,21 @@ fn prune_cache(dir: &Path, max_bytes: u64, expected: Option<(i32, i32)>) {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
+        if name.starts_with('.') && name.ends_with(".tmp") {
+            let pid = name
+                .trim_start_matches('.')
+                .trim_end_matches(".tmp")
+                .rsplit('.')
+                .nth(1)
+                .and_then(|value| value.parse::<u32>().ok());
+            if let Some(pid) = pid
+                && pid != std::process::id()
+                && !Path::new("/proc").join(pid.to_string()).exists()
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+            continue;
+        }
         if !name.ends_with(".lxa") {
             continue;
         }
@@ -758,7 +1187,7 @@ fn prune_cache(dir: &Path, max_bytes: u64, expected: Option<(i32, i32)>) {
         return;
     }
     files.sort_by_key(|(modified, _, _)| *modified);
-    let target = max_bytes / 4 * 3;
+    let target = max_bytes / 10 * 9;
     let mut removed = 0usize;
     for (_, len, path) in files {
         if total <= target {
@@ -898,6 +1327,83 @@ mod tests {
         let path = dir.path().join("static.png");
         image::RgbaImage::new(4, 4).save(&path).unwrap();
         assert!(!png_has_animation(&path));
+    }
+
+    #[test]
+    fn cache_miss_streams_frames_before_the_cache_is_finished() {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, Rgba, RgbaImage};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("cover-animated.gif");
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = GifEncoder::new(&mut bytes);
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for (index, color) in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+                .into_iter()
+                .enumerate()
+            {
+                let frame = Frame::from_parts(
+                    RgbaImage::from_pixel(8, 8, Rgba(color)),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(40 + index as u32, 1),
+                );
+                encoder.encode_frame(frame).unwrap();
+            }
+        }
+        std::fs::write(&source, bytes).unwrap();
+
+        let cache_dir = dir.path().join("cache");
+        let (tx, rx) = crate::jobs::channel();
+        let generation = Arc::new(AtomicU64::new(1));
+        spawn_with_fps_limit(
+            "test:1".into(),
+            source.clone(),
+            generation.clone(),
+            1,
+            tx,
+            8,
+            8,
+            30,
+            7,
+            cache_dir.clone(),
+        );
+
+        let mut ready = false;
+        let mut frames = Vec::new();
+        let cache = cache_file(&cache_dir, &source, 8, 8).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Job::AnimationReady { token }) => {
+                    assert_eq!(token, 7);
+                    ready = true;
+                }
+                Ok(Job::CoverFrame(frame)) => {
+                    assert_eq!(frame.game_id, "test:1");
+                    assert_eq!(frame.generation, 1);
+                    assert_eq!((frame.width, frame.height), (8, 8));
+                    if frames.len() < 3 {
+                        frames.push(frame.bytes.as_ref()[0..4].to_vec());
+                    } else if cache_index(&cache, 8, 8).is_some() {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+            if frames.len() == 3 && cache_index(&cache, 8, 8).is_some() {
+                break;
+            }
+        }
+        generation.fetch_add(1, Ordering::SeqCst);
+        assert!(ready, "AnimationReady must arrive with the first frame");
+        assert_eq!(frames.len(), 3);
+        assert_ne!(frames[0], frames[1]);
+        assert_ne!(frames[1], frames[2]);
+        assert!(cache_index(&cache, 8, 8).is_some());
     }
 
     #[test]

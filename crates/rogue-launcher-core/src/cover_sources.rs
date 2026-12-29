@@ -179,6 +179,21 @@ impl CoverSources {
         &self.entries
     }
 
+    /// Forgets every automatic lookup (including negative-cache entries) while
+    /// keeping manual picks, so existing games are queried again from scratch.
+    pub fn remove_automatic(&mut self) -> usize {
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.manual)
+            .map(|entry| entry.game_id.clone())
+            .collect();
+        for id in &ids {
+            self.remove(id);
+        }
+        ids.len()
+    }
+
     pub fn save(&mut self) -> std::io::Result<()> {
         if self.dirty.is_empty() && self.removed.is_empty() {
             return Ok(());
