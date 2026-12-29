@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fsutil::write_atomic;
 use crate::providers::ProviderKind;
+use crate::sgdb::GridType;
 use crate::util::now_unix;
 
 /// How long a "not found" result is reused by automatic passes.
@@ -50,6 +51,27 @@ pub struct CoverSource {
     /// Unix time of the last automatic attempt (found or not).
     #[serde(default)]
     pub last_attempt: i64,
+    /// Outcome of the animated-cover lookup, tracked separately from the
+    /// static/canonical record so a failed animated download can retry even
+    /// when the static cover is valid, and a manual static pick does not block
+    /// the automatic animated slot.
+    #[serde(default)]
+    pub animated_outcome: CoverOutcome,
+    #[serde(default)]
+    pub animated_local_path: Option<PathBuf>,
+    #[serde(default)]
+    pub animated_last_attempt: i64,
+}
+
+fn cover_kind(path: &Path) -> Option<GridType> {
+    let name = path.file_name()?.to_str()?;
+    if name.contains("-static.") {
+        Some(GridType::Static)
+    } else if name.contains("-animated.") {
+        Some(GridType::Animated)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -179,8 +201,77 @@ impl CoverSources {
         &self.entries
     }
 
+    /// Adopts animated files that are already stored on disk by a version
+    /// that did not track the animated slot separately. Without this, an
+    /// existing automatic animation would look unfetched and be downloaded
+    /// again. Only entries with no animated state yet are touched.
+    pub fn adopt_existing_animated(&mut self, covers_dir: &Path) -> usize {
+        let candidates: Vec<(String, String)> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.animated_outcome == CoverOutcome::Unknown
+                    && entry.animated_local_path.is_none()
+                    && !(entry.manual
+                        && entry.local_path.is_file()
+                        && cover_kind(&entry.local_path) == Some(GridType::Animated))
+            })
+            .map(|entry| {
+                (
+                    entry.game_id.clone(),
+                    format!("{}-animated.", crate::util::slugify(&entry.game_id)),
+                )
+            })
+            .collect();
+        if candidates.is_empty() {
+            return 0;
+        }
+        let mut files: Vec<PathBuf> = fs::read_dir(covers_dir)
+            .map(|read| {
+                read.flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_file())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        let mut adopted = 0usize;
+        for (game_id, prefix) in candidates {
+            let local_animated = self.get(&game_id).and_then(|entry| {
+                (entry.local_path.is_file()
+                    && cover_kind(&entry.local_path) == Some(GridType::Animated))
+                .then(|| entry.local_path.clone())
+            });
+            let found = local_animated.or_else(|| {
+                files
+                    .iter()
+                    .find(|path| {
+                        path.file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.starts_with(&prefix))
+                    })
+                    .cloned()
+            });
+            let Some(path) = found else {
+                continue;
+            };
+            let Some(&position) = self.index.get(&game_id) else {
+                continue;
+            };
+            let entry = &mut self.entries[position];
+            entry.animated_outcome = CoverOutcome::Found;
+            entry.animated_local_path = Some(path);
+            entry.animated_last_attempt = entry.last_attempt.max(now_unix());
+            self.dirty.insert(game_id);
+            adopted += 1;
+        }
+        adopted
+    }
+
     /// Forgets every automatic lookup (including negative-cache entries) while
     /// keeping manual picks, so existing games are queried again from scratch.
+    /// Manual static picks keep their entry and file but lose any automatic
+    /// animated lookup so that slot can be refreshed too.
     pub fn remove_automatic(&mut self) -> usize {
         let ids: Vec<String> = self
             .entries
@@ -188,10 +279,31 @@ impl CoverSources {
             .filter(|entry| !entry.manual)
             .map(|entry| entry.game_id.clone())
             .collect();
+        let removed = ids.len();
         for id in &ids {
             self.remove(id);
         }
-        ids.len()
+        let manual: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.manual)
+            .map(|entry| entry.game_id.clone())
+            .collect();
+        for id in manual {
+            if let Some(&position) = self.index.get(&id) {
+                let entry = &mut self.entries[position];
+                if entry.animated_outcome != CoverOutcome::Unknown
+                    || entry.animated_local_path.is_some()
+                    || entry.animated_last_attempt != 0
+                {
+                    entry.animated_outcome = CoverOutcome::Unknown;
+                    entry.animated_local_path = None;
+                    entry.animated_last_attempt = 0;
+                    self.dirty.insert(id);
+                }
+            }
+        }
+        removed
     }
 
     pub fn save(&mut self) -> std::io::Result<()> {
@@ -215,6 +327,66 @@ impl CoverSources {
     pub fn is_manual(&self, game_id: &str) -> bool {
         self.get(game_id)
             .is_some_and(|entry| entry.manual && entry.local_path.is_file())
+    }
+
+    /// Which cover kind the valid manual pick protects. `None` when there is
+    /// no live manual selection. Unknown filename schemes are treated as
+    /// manual static so an automatic animated slot is still allowed.
+    pub fn manual_kind(&self, game_id: &str) -> Option<GridType> {
+        let entry = self.get(game_id)?;
+        if !(entry.manual && entry.local_path.is_file()) {
+            return None;
+        }
+        Some(cover_kind(&entry.local_path).unwrap_or(GridType::Static))
+    }
+
+    /// State of the animated-cover slot, independent from the static/manual
+    /// canonical cover. A manual animated pick protects that slot; a manual
+    /// static pick does not.
+    pub fn animated_state(&self, game_id: &str, now: i64) -> CoverState {
+        let Some(entry) = self.get(game_id) else {
+            return CoverState::NeverTried;
+        };
+        if entry.manual
+            && entry.local_path.is_file()
+            && cover_kind(&entry.local_path) == Some(GridType::Animated)
+        {
+            return CoverState::Manual;
+        }
+        match entry.animated_outcome {
+            CoverOutcome::Found
+                if entry
+                    .animated_local_path
+                    .as_ref()
+                    .is_some_and(|path| path.is_file()) =>
+            {
+                CoverState::Valid
+            }
+            CoverOutcome::Found => CoverState::Missing,
+            CoverOutcome::NotFound => {
+                if now.saturating_sub(entry.animated_last_attempt) < NEGATIVE_TTL_SECS {
+                    CoverState::RecentlyNotFound
+                } else {
+                    CoverState::Missing
+                }
+            }
+            CoverOutcome::Error => CoverState::Missing,
+            CoverOutcome::Unknown => CoverState::NeverTried,
+        }
+    }
+
+    /// Whether an automatic pass should query the animated-cover slot.
+    pub fn animated_should_query(&self, game_id: &str, force: bool, now: i64) -> bool {
+        let state = self.animated_state(game_id, now);
+        if force {
+            return state != CoverState::Manual;
+        }
+        matches!(state, CoverState::NeverTried | CoverState::Missing)
+    }
+
+    /// True when either cover kind still needs a query for this game.
+    pub fn should_query_any(&self, game_id: &str, force: bool, now: i64) -> bool {
+        self.should_query(game_id, force, now) || self.animated_should_query(game_id, force, now)
     }
 
     /// State used by the UI and by automatic passes.
@@ -270,6 +442,7 @@ impl CoverSources {
             return;
         }
         let now = now_unix();
+        let existing = self.get(game_id).cloned();
         self.record(CoverSource {
             game_id: game_id.to_string(),
             provider,
@@ -280,6 +453,17 @@ impl CoverSources {
             manual: false,
             outcome: CoverOutcome::Found,
             last_attempt: now,
+            animated_outcome: existing
+                .as_ref()
+                .map(|entry| entry.animated_outcome)
+                .unwrap_or_default(),
+            animated_local_path: existing
+                .as_ref()
+                .and_then(|entry| entry.animated_local_path.clone()),
+            animated_last_attempt: existing
+                .as_ref()
+                .map(|entry| entry.animated_last_attempt)
+                .unwrap_or(0),
         });
     }
 
@@ -311,6 +495,90 @@ impl CoverSources {
             manual: false,
             outcome,
             last_attempt: now,
+            animated_outcome: existing
+                .as_ref()
+                .map(|entry| entry.animated_outcome)
+                .unwrap_or_default(),
+            animated_local_path: existing
+                .as_ref()
+                .and_then(|entry| entry.animated_local_path.clone()),
+            animated_last_attempt: existing
+                .as_ref()
+                .map(|entry| entry.animated_last_attempt)
+                .unwrap_or(0),
+        });
+    }
+
+    /// Records an automatic animated cover without touching a live manual
+    /// static pick or the static canonical source metadata.
+    pub fn record_animated_found(
+        &mut self,
+        game_id: &str,
+        provider: ProviderKind,
+        original_url: &str,
+        local_path: &Path,
+        resource_id: &str,
+    ) {
+        let now = now_unix();
+        if let Some(mut entry) = self.get(game_id).cloned() {
+            if entry.manual
+                && entry.local_path.is_file()
+                && cover_kind(&entry.local_path) == Some(GridType::Animated)
+            {
+                return;
+            }
+            entry.animated_outcome = CoverOutcome::Found;
+            entry.animated_local_path = Some(local_path.to_path_buf());
+            entry.animated_last_attempt = now;
+            self.record(entry);
+            return;
+        }
+        self.record(CoverSource {
+            game_id: game_id.to_string(),
+            provider,
+            original_url: original_url.to_string(),
+            local_path: local_path.to_path_buf(),
+            fetched_at: now,
+            resource_id: resource_id.to_string(),
+            manual: false,
+            outcome: CoverOutcome::Found,
+            last_attempt: now,
+            animated_outcome: CoverOutcome::Found,
+            animated_local_path: Some(local_path.to_path_buf()),
+            animated_last_attempt: now,
+        });
+    }
+
+    /// Records the outcome of an animated-cover lookup, preserving any
+    /// canonical/manual static record.
+    pub fn record_animated_missing(&mut self, game_id: &str, outcome: CoverOutcome) {
+        let now = now_unix();
+        if let Some(mut entry) = self.get(game_id).cloned() {
+            if entry.manual
+                && entry.local_path.is_file()
+                && cover_kind(&entry.local_path) == Some(GridType::Animated)
+            {
+                return;
+            }
+            entry.animated_outcome = outcome;
+            entry.animated_local_path = None;
+            entry.animated_last_attempt = now;
+            self.record(entry);
+            return;
+        }
+        self.record(CoverSource {
+            game_id: game_id.to_string(),
+            provider: ProviderKind::default(),
+            original_url: String::new(),
+            local_path: PathBuf::new(),
+            fetched_at: 0,
+            resource_id: String::new(),
+            manual: false,
+            outcome: CoverOutcome::Unknown,
+            last_attempt: 0,
+            animated_outcome: outcome,
+            animated_local_path: None,
+            animated_last_attempt: now,
         });
     }
 
@@ -320,6 +588,7 @@ impl CoverSources {
 
     pub fn record_manual_from(&mut self, game_id: &str, provider: ProviderKind, local_path: &Path) {
         let now = now_unix();
+        let existing = self.get(game_id).cloned();
         self.record(CoverSource {
             game_id: game_id.to_string(),
             provider,
@@ -330,6 +599,17 @@ impl CoverSources {
             manual: true,
             outcome: CoverOutcome::Found,
             last_attempt: now,
+            animated_outcome: existing
+                .as_ref()
+                .map(|entry| entry.animated_outcome)
+                .unwrap_or_default(),
+            animated_local_path: existing
+                .as_ref()
+                .and_then(|entry| entry.animated_local_path.clone()),
+            animated_last_attempt: existing
+                .as_ref()
+                .map(|entry| entry.animated_last_attempt)
+                .unwrap_or(0),
         });
     }
 }
@@ -461,6 +741,152 @@ mod tests {
         let check = CoverSources::open(&path);
         assert!(check.is_manual("game:1"));
         assert!(check.get("game:2").is_none());
+    }
+
+    #[test]
+    fn manual_static_pick_keeps_its_file_and_allows_automatic_animation() {
+        let (dir, mut sources) = temp_sources();
+        let static_cover = dir.path().join("game-1-static.png");
+        let animated_cover = dir.path().join("game-1-animated.webp");
+        std::fs::write(&static_cover, b"manual").unwrap();
+        std::fs::write(&animated_cover, b"animated").unwrap();
+        sources.record_manual("game:1", &static_cover);
+        let now = now_unix();
+        assert_eq!(sources.manual_kind("game:1"), Some(GridType::Static));
+        assert!(sources.animated_should_query("game:1", false, now));
+        assert!(sources.should_query_any("game:1", true, now));
+
+        sources.record_animated_found(
+            "game:1",
+            ProviderKind::SteamGridDb,
+            "https://example.invalid/animated.webp",
+            &animated_cover,
+            "42",
+        );
+        assert!(sources.is_manual("game:1"));
+        let entry = sources.get("game:1").unwrap();
+        assert_eq!(entry.local_path, static_cover);
+        assert_eq!(
+            entry.animated_local_path.as_deref(),
+            Some(animated_cover.as_path())
+        );
+        assert_eq!(sources.animated_state("game:1", now), CoverState::Valid);
+        assert!(!sources.animated_should_query("game:1", false, now));
+
+        // Resetting automatic covers clears only the animated fields of the
+        // manual static entry.
+        sources.remove_automatic();
+        let entry = sources.get("game:1").unwrap();
+        assert!(entry.manual);
+        assert_eq!(entry.local_path, static_cover);
+        assert_eq!(entry.animated_outcome, CoverOutcome::Unknown);
+        assert_eq!(entry.animated_local_path, None);
+        assert!(sources.animated_should_query("game:1", false, now));
+    }
+
+    #[test]
+    fn animated_errors_retry_and_not_found_uses_negative_cache() {
+        let (dir, mut sources) = temp_sources();
+        let static_cover = dir.path().join("game-1-static.jpg");
+        std::fs::write(&static_cover, b"static").unwrap();
+        let now = now_unix();
+        sources.record_found(
+            "game:1",
+            ProviderKind::Steam,
+            "https://example.invalid/static.jpg",
+            &static_cover,
+            "1",
+        );
+        assert!(sources.animated_should_query("game:1", false, now));
+
+        sources.record_animated_missing("game:1", CoverOutcome::Error);
+        assert!(sources.animated_should_query("game:1", false, now));
+
+        sources.record_animated_missing("game:1", CoverOutcome::NotFound);
+        assert_eq!(
+            sources.animated_state("game:1", now),
+            CoverState::RecentlyNotFound
+        );
+        assert!(!sources.animated_should_query("game:1", false, now));
+        assert!(sources.should_query_any("game:1", true, now));
+        assert!(sources.animated_should_query("game:1", false, now + NEGATIVE_TTL_SECS + 1));
+    }
+
+    #[test]
+    fn manual_animated_pick_protects_the_animated_slot() {
+        let (dir, mut sources) = temp_sources();
+        let animated_cover = dir.path().join("game-1-animated.webp");
+        std::fs::write(&animated_cover, b"animated").unwrap();
+        sources.record_manual("game:1", &animated_cover);
+        let now = now_unix();
+        assert_eq!(sources.manual_kind("game:1"), Some(GridType::Animated));
+        assert_eq!(sources.animated_state("game:1", now), CoverState::Manual);
+        assert!(!sources.animated_should_query("game:1", false, now));
+        assert!(!sources.animated_should_query("game:1", true, now));
+    }
+
+    #[test]
+    fn existing_animated_files_are_adopted_without_redownloading() {
+        let root = tempfile::tempdir().unwrap();
+        let covers = root.path().join("covers");
+        std::fs::create_dir_all(&covers).unwrap();
+        let static_cover = covers.join("steam-1-static.jpg");
+        let animated_cover = covers.join("steam-1-animated.webp");
+        let manual_static = covers.join("steam-2-static.png");
+        let manual_static_animated = covers.join("steam-2-animated.webp");
+        let animated_only = covers.join("steam-3-animated.webp");
+        let manual_animated = covers.join("steam-4-animated.webp");
+        for path in [
+            &static_cover,
+            &animated_cover,
+            &manual_static,
+            &manual_static_animated,
+            &animated_only,
+            &manual_animated,
+        ] {
+            std::fs::write(path, b"image").unwrap();
+        }
+        let mut sources = CoverSources::open(root.path().join("cover_sources.json"));
+        // Old-style entry: static canonical record, no animated fields yet.
+        sources.record_found(
+            "steam:1",
+            ProviderKind::Steam,
+            "https://example.invalid/static.jpg",
+            &static_cover,
+            "1",
+        );
+        // Old-style manual static pick with an automatic animated file beside it.
+        sources.record_manual("steam:2", &manual_static);
+        // Old-style automatic entry that only stored the animated file.
+        sources.record_found(
+            "steam:3",
+            ProviderKind::SteamGridDb,
+            "https://example.invalid/animated.webp",
+            &animated_only,
+            "3",
+        );
+        sources.record_manual("steam:4", &manual_animated);
+
+        assert_eq!(sources.adopt_existing_animated(&covers), 3);
+        let now = now_unix();
+        assert_eq!(sources.animated_state("steam:1", now), CoverState::Valid);
+        assert_eq!(sources.animated_state("steam:2", now), CoverState::Valid);
+        assert_eq!(
+            sources
+                .get("steam:2")
+                .unwrap()
+                .animated_local_path
+                .as_deref(),
+            Some(manual_static_animated.as_path())
+        );
+        assert_eq!(sources.animated_state("steam:3", now), CoverState::Valid);
+        assert_eq!(sources.animated_state("steam:4", now), CoverState::Manual);
+        assert!(!sources.animated_should_query("steam:1", false, now));
+        assert!(!sources.animated_should_query("steam:2", false, now));
+        assert!(sources.is_manual("steam:2"));
+
+        // Already-adopted entries are left alone on later openings.
+        assert_eq!(sources.adopt_existing_animated(&covers), 0);
     }
 
     #[test]

@@ -26,13 +26,15 @@ pub fn api_agent() -> &'static ureq::Agent {
     })
 }
 
-/// Agent for thumbnail downloads: catalog images can be large and slow.
+/// Agent for cover and artwork downloads. Large animated grids can take over a
+/// minute on slow CDNs, especially while several covers download at once, so
+/// the whole request gets a generous but finite deadline.
 pub fn download_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .user_agent(format!("RogueLauncher/{}", crate::VERSION))
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_secs(300)))
             .http_status_as_error(false)
             .build()
             .new_agent()

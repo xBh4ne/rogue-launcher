@@ -2130,17 +2130,21 @@ fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
     crate::covers::sniff_image_extension(bytes)
 }
 
-/// Downloads a candidate to the local cover cache. Reuses `covers::save_cover`
-/// so naming and atomic writes stay consistent with the rest of the app.
-pub fn download_candidate(
+fn transient_download_error(error: &ProviderError) -> bool {
+    matches!(
+        error,
+        ProviderError::Timeout
+            | ProviderError::Network(_)
+            | ProviderError::Download(_)
+            | ProviderError::RateLimited { .. }
+    ) || matches!(error, ProviderError::Http { status, .. } if *status >= 500)
+}
+
+fn download_candidate_once(
     candidate: &CoverCandidate,
     game: &Game,
     dirs: &crate::paths::AppDirs,
-) -> Result<std::path::PathBuf, ProviderError> {
-    if !candidate.url.starts_with("https://") && !candidate.url.starts_with("http://") {
-        return Err(ProviderError::ImageUrl(candidate.url.clone()));
-    }
-    let started = Instant::now();
+) -> Result<(std::path::PathBuf, usize, String), ProviderError> {
     let mut response = crate::net::download_agent()
         .get(&candidate.url)
         .header("Accept", "image/*")
@@ -2190,18 +2194,51 @@ pub fn download_candidate(
         &bytes,
     )
     .map_err(|error| ProviderError::Save(error.to_string()))?;
-    tracing::info!(
-        "cover downloaded provider={} game={:?} title={:?} resource={} bytes={} content_type={} path={} elapsed_ms={}",
-        candidate.provider,
-        game.name,
-        candidate.title,
-        candidate.resource_id,
-        bytes.len(),
-        content_type,
-        path.display(),
-        started.elapsed().as_millis()
-    );
-    Ok(path)
+    Ok((path, bytes.len(), content_type))
+}
+
+/// Downloads a candidate to the local cover cache. Reuses `covers::save_cover`
+/// so naming and atomic writes stay consistent with the rest of the app.
+/// Transient network failures get one retry; large animated grids are common.
+pub fn download_candidate(
+    candidate: &CoverCandidate,
+    game: &Game,
+    dirs: &crate::paths::AppDirs,
+) -> Result<std::path::PathBuf, ProviderError> {
+    if !candidate.url.starts_with("https://") && !candidate.url.starts_with("http://") {
+        return Err(ProviderError::ImageUrl(candidate.url.clone()));
+    }
+    let started = Instant::now();
+    let mut attempt = 0usize;
+    loop {
+        match download_candidate_once(candidate, game, dirs) {
+            Ok((path, bytes, content_type)) => {
+                tracing::info!(
+                    "cover downloaded provider={} game={:?} title={:?} resource={} bytes={} content_type={} path={} elapsed_ms={}",
+                    candidate.provider,
+                    game.name,
+                    candidate.title,
+                    candidate.resource_id,
+                    bytes,
+                    content_type,
+                    path.display(),
+                    started.elapsed().as_millis()
+                );
+                return Ok(path);
+            }
+            Err(error) if attempt == 0 && transient_download_error(&error) => {
+                tracing::warn!(
+                    "cover download retry game={:?} provider={} reason={}",
+                    game.name,
+                    candidate.provider,
+                    error
+                );
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(750));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -183,7 +183,14 @@ accounts, no logins, no game installation/update management.
   from SteamGridDB with an exact animated-grid request that never falls back to
   static. The global/per-game cover type only chooses which stored kind is
   displayed, falling back to the other when missing; static stays the canonical
-  `game.cover` whenever both exist.
+  `game.cover` whenever both exist. The animated slot has its own outcome and
+  path in `cover_sources.json` (existing animated files are adopted on
+  upgrade), so a failed animated download retries even when the static cover is
+  valid, and a manual static pick protects only the static slot while still
+  receiving an automatic animated cover. Partial failures count as errors,
+  keep the reset marker pending, and transient download errors retry once with
+  a 300 s deadline; a quiet startup pass fills missing or failed kinds without
+  pruning existing art.
   Animated WebP, GIF and APNG frames are decoded with the Rust `image` and
   `image-webp` decoders (gdk-pixbuf/libwebp is used for fast WebP frame
   decoding), scaled once to the tile size and sent to the main loop as shared
@@ -216,8 +223,9 @@ accounts, no logins, no game installation/update management.
   automatic covers for existing libraries: automatic cover files, lookup
   records, frame cache and tile thumbnails are cleared, manual covers are
   preserved, and all existing games are quietly refreshed in the background;
-  the pending marker persists until that refresh finishes so an interrupted
-  run resumes on the next start without touching manual covers.
+  the pending marker persists until the refresh finishes without errors so an
+  interrupted or partially failed run resumes on the next start without
+  touching manual covers.
   Grid tiles keep a
   2:3 cover ratio and show only the game name: no source badge, no wrapping,
   and a marquee scroll on hover when the title is too long. The title is an

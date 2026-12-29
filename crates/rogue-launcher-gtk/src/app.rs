@@ -18,6 +18,7 @@ use adw::prelude::*;
 
 use rogue_launcher_core::APP_NAME;
 use rogue_launcher_core::artwork::ArtworkPaths;
+use rogue_launcher_core::cover_sources::CoverState;
 use rogue_launcher_core::covers;
 use rogue_launcher_core::i18n::{self, Lang};
 use rogue_launcher_core::import;
@@ -397,6 +398,19 @@ pub fn activate(
         tracing::info!(
             "reset automatic covers for existing games ({cleared} library entries cleared)"
         );
+    }
+    {
+        let mut sources = rogue_launcher_core::cover_sources::CoverSources::open(
+            rogue_launcher_core::cover_sources::sources_file(&dirs),
+        );
+        let adopted = sources.adopt_existing_animated(&dirs.covers_dir());
+        if adopted > 0 {
+            if let Err(error) = sources.save() {
+                tracing::warn!("could not persist adopted animated covers: {error}");
+            } else {
+                tracing::info!("adopted {adopted} existing animated cover(s)");
+            }
+        }
     }
     let refresh_existing_covers = loaded_library.library.cover_reset_pending();
     // A folder removed from the settings while the launcher was closed must
@@ -817,6 +831,8 @@ pub fn activate(
     ui.sync_desktop_entries();
     if refresh_existing_covers {
         schedule_cover_reset_refresh(ui.clone(), 120);
+    } else {
+        schedule_cover_auto_repair(ui.clone(), 1500);
     }
     // Warm the decoded animation cache in the background for covers that are
     // not on screen yet. Visible covers stream immediately from their source
@@ -925,6 +941,34 @@ pub fn activate(
     *ui.job_watch.borrow_mut() = watch;
 }
 
+/// Schedules a quiet startup pass that fills missing cover kinds (including
+/// animated covers whose earlier lookup or download failed) without removing
+/// any existing artwork. Negative cache TTLs prevent repeated queries.
+fn schedule_cover_auto_repair(ui: Rc<Ui>, delay_ms: u64) {
+    glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+        if ui.cover_running.get() {
+            schedule_cover_auto_repair(ui, 750);
+            return;
+        }
+        let now = util::now_unix();
+        let games = ui.state.borrow().library.games().to_vec();
+        let pending: Vec<Game> = ui.with_cover_sources(|sources| {
+            games
+                .into_iter()
+                .filter(|game| sources.should_query_any(&game.id, false, now))
+                .collect()
+        });
+        if pending.is_empty() {
+            return;
+        }
+        tracing::info!(
+            "automatically refreshing covers for {} pending game(s)",
+            pending.len()
+        );
+        ui.start_cover_download(pending, false, true, false);
+    });
+}
+
 /// Schedules the quiet background reload of existing covers after the
 /// one-time reset. If another cover update is running, it retries until the
 /// slot is free. The pending flag stays on disk across restarts.
@@ -953,6 +997,14 @@ fn schedule_cover_reset_refresh(ui: Rc<Ui>, delay_ms: u64) {
             ui.finish_cover_reset();
         }
     });
+}
+
+/// A reset refresh may clear its persisted marker only after every game was
+/// processed without errors. Partial failures (for example an animated
+/// download timing out while the static cover succeeded) must stay pending so
+/// the next start retries them.
+fn cover_reset_can_finish(summary: &CoverSummary) -> bool {
+    !summary.cancelled && summary.errors == 0
 }
 
 impl Ui {
@@ -2810,7 +2862,7 @@ impl Ui {
             games
                 .into_iter()
                 .filter(|game| seen.insert(game.id.clone()))
-                .filter(|game| sources.should_query(&game.id, force, now))
+                .filter(|game| sources.should_query_any(&game.id, force, now))
                 .collect()
         });
         if games.is_empty() {
@@ -3592,7 +3644,7 @@ impl Ui {
                 let quiet = self.cover_quiet.replace(false);
                 let reset_refresh = self.cover_reset_refresh.replace(false);
                 self.cover_running.set(false);
-                if reset_refresh && !summary.cancelled && summary.errors == 0 {
+                if reset_refresh && cover_reset_can_finish(&summary) {
                     // Everything remaining was either fetched or definitively
                     // absent; errors keep the pending flag for the next start.
                     self.finish_cover_reset();
@@ -4174,6 +4226,9 @@ enum CoverGameOutcome {
     Skipped,
     Found {
         provider: String,
+        /// A partial error (for example the animated download timed out while
+        /// the static cover succeeded) that should be retried.
+        error: bool,
     },
     Missing {
         not_found: bool,
@@ -4412,15 +4467,48 @@ fn process_cover_game(
     use rogue_launcher_core::providers;
     use rogue_launcher_core::sgdb::GridType;
 
-    let is_manual = |sources: &Mutex<CoverSources>| {
+    let manual_kind = |sources: &Mutex<CoverSources>| {
         let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.reload_if_changed();
-        guard.is_manual(&game.id)
+        guard.manual_kind(&game.id)
     };
-    let record_missing = |sources: &Mutex<CoverSources>, outcome| {
+    let record_primary_found = |sources: &Mutex<CoverSources>, found: &FoundCover| {
+        let Some(provider) = found.provider else {
+            return;
+        };
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.reload_if_changed();
+        guard.record_found(
+            &game.id,
+            provider,
+            &found.url,
+            &found.path,
+            &found.resource_id,
+        );
+    };
+    let record_primary_missing = |sources: &Mutex<CoverSources>, outcome| {
         let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.reload_if_changed();
         guard.record_missing(&game.id, outcome);
+    };
+    let record_animated_found = |sources: &Mutex<CoverSources>, found: &FoundCover| {
+        let provider = found
+            .provider
+            .unwrap_or(providers::ProviderKind::SteamGridDb);
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.reload_if_changed();
+        guard.record_animated_found(
+            &game.id,
+            provider,
+            &found.url,
+            &found.path,
+            &found.resource_id,
+        );
+    };
+    let record_animated_missing = |sources: &Mutex<CoverSources>, outcome| {
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.reload_if_changed();
+        guard.record_animated_missing(&game.id, outcome);
     };
     let send_found = |found: &FoundCover| {
         let _ = tx.send(Job::Cover {
@@ -4431,47 +4519,69 @@ fn process_cover_game(
         });
     };
 
-    if is_manual(sources) {
+    let initial_manual = manual_kind(sources);
+    // A manual animated (or unknown) pick protects the whole game. A manual
+    // static pick only protects the static slot; the animated slot can still
+    // be fetched automatically without replacing the manual cover.
+    if initial_manual.is_some_and(|kind| kind != GridType::Static) {
         return CoverGameOutcome::Skipped;
     }
+    let manual_static = initial_manual == Some(GridType::Static);
     if cancel.load(Ordering::Relaxed) {
         return CoverGameOutcome::Cancelled;
     }
+    // A non-refresh pass that only fills the missing animated slot does not
+    // need to download the valid static cover again.
+    let keep_static = !manual_static && !prune && {
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.reload_if_changed();
+        matches!(guard.state(&game.id, util::now_unix()), CoverState::Valid)
+    };
     let search_game = providers::cover_search_game(game);
-    let is_manual_now = || is_manual(sources);
 
     let mut static_error = false;
     let mut static_error_message = None;
     let mut static_definitive_missing = false;
-    let static_found = match fetch_static_cover(
-        game,
-        &search_game,
-        configs,
-        dirs,
-        providers_ready,
-        prune,
-        cancel,
-        &is_manual_now,
-    ) {
-        CoverFetchOutcome::Found(found) => Some(found),
-        CoverFetchOutcome::Missing { error, message } => {
-            static_error = error;
-            static_error_message = message;
-            static_definitive_missing = !error;
-            None
+    let static_found = if manual_static || keep_static {
+        None
+    } else {
+        match fetch_static_cover(
+            game,
+            &search_game,
+            configs,
+            dirs,
+            providers_ready,
+            prune,
+            cancel,
+            &|| manual_kind(sources).is_some(),
+        ) {
+            CoverFetchOutcome::Found(found) => Some(found),
+            CoverFetchOutcome::Missing { error, message } => {
+                static_error = error;
+                static_error_message = message;
+                static_definitive_missing = !error;
+                None
+            }
+            CoverFetchOutcome::Skipped => return CoverGameOutcome::Skipped,
+            CoverFetchOutcome::Cancelled => return CoverGameOutcome::Cancelled,
         }
-        CoverFetchOutcome::Skipped => return CoverGameOutcome::Skipped,
-        CoverFetchOutcome::Cancelled => return CoverGameOutcome::Cancelled,
     };
 
+    if manual_kind(sources) != initial_manual {
+        return CoverGameOutcome::Skipped;
+    }
     let animated_outcome = if cancel.load(Ordering::Relaxed) {
         CoverFetchOutcome::Cancelled
     } else {
-        fetch_animated_cover(game, &search_game, configs, dirs, cancel, &is_manual_now)
+        fetch_animated_cover(game, &search_game, configs, dirs, cancel, &|| {
+            manual_kind(sources).is_some_and(|kind| kind != GridType::Static)
+        })
     };
     let mut animated_error = false;
     let mut animated_error_message = None;
     let mut animated_definitive_missing = false;
+    let mut animated_cancelled = false;
+    let mut animated_skipped = false;
     let animated_found = match animated_outcome {
         CoverFetchOutcome::Found(found) => Some(found),
         CoverFetchOutcome::Missing { error, message } => {
@@ -4481,57 +4591,99 @@ fn process_cover_game(
             None
         }
         CoverFetchOutcome::Skipped => {
-            if static_found.is_none() {
+            animated_skipped = true;
+            if static_found.is_none() && !manual_static {
                 return CoverGameOutcome::Skipped;
             }
-            // A manual pick landed mid-run: keep the static result and do not
-            // touch the other slot.
             None
         }
         CoverFetchOutcome::Cancelled => {
-            if static_found.is_none() {
+            animated_cancelled = true;
+            if static_found.is_none() && !manual_static {
                 return CoverGameOutcome::Cancelled;
             }
-            // The static cover already arrived; stop here without pruning.
             None
         }
     };
 
-    if static_found.is_some() || animated_found.is_some() {
-        if is_manual(sources) {
-            // A manual pick landed mid-run: do not publish either automatic
-            // result over it.
+    // A manual pick appeared or changed while fetching: never publish or
+    // overwrite anything. The next pass sees the new manual state.
+    if manual_kind(sources) != initial_manual {
+        return CoverGameOutcome::Skipped;
+    }
+
+    if manual_static {
+        if animated_cancelled {
+            return CoverGameOutcome::Cancelled;
+        }
+        if animated_skipped {
             return CoverGameOutcome::Skipped;
         }
+        if let Some(found) = &animated_found {
+            record_animated_found(sources, found);
+            send_found(found);
+            return CoverGameOutcome::Found {
+                provider: found.provider_label.clone(),
+                error: false,
+            };
+        }
+        if animated_error {
+            tracing::warn!(
+                "animated cover unavailable for manual-cover game={:?}: {}",
+                game.name,
+                animated_error_message
+                    .as_deref()
+                    .unwrap_or("download error")
+            );
+            record_animated_missing(sources, CoverOutcome::Error);
+            // Keep the manual static cover visible; report a partial error so
+            // the retry marker stays pending.
+            return CoverGameOutcome::Found {
+                provider: String::new(),
+                error: true,
+            };
+        }
+        record_animated_missing(sources, CoverOutcome::NotFound);
+        if prune {
+            covers::remove_kind(dirs, &game.id, GridType::Animated);
+            let _ = tx.send(Job::Cover {
+                game_id: game.id.clone(),
+                kind: Some(GridType::Animated),
+                path: None,
+                error: None,
+            });
+        }
+        return CoverGameOutcome::Skipped;
+    }
+
+    if !keep_static {
+        if let Some(found) = &static_found {
+            record_primary_found(sources, found);
+        } else {
+            record_primary_missing(
+                sources,
+                if static_error {
+                    CoverOutcome::Error
+                } else {
+                    CoverOutcome::NotFound
+                },
+            );
+        }
+    }
+    if let Some(found) = &animated_found {
+        record_animated_found(sources, found);
+    } else if animated_error {
+        record_animated_missing(sources, CoverOutcome::Error);
+    } else if animated_definitive_missing {
+        record_animated_missing(sources, CoverOutcome::NotFound);
+    }
+
+    if static_found.is_some() || animated_found.is_some() {
         if let Some(found) = &static_found {
             send_found(found);
         }
         if let Some(found) = &animated_found {
             send_found(found);
-        }
-        // Record the static source as the canonical one when available; fall
-        // back to the animated source if that is all we found. A missing
-        // animated cover never overwrites a successful static record.
-        let primary = static_found
-            .as_ref()
-            .filter(|found| found.provider.is_some())
-            .or_else(|| {
-                animated_found
-                    .as_ref()
-                    .filter(|found| found.provider.is_some())
-            });
-        if let Some(found) = primary
-            && let Some(provider) = found.provider
-        {
-            let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
-            guard.reload_if_changed();
-            guard.record_found(
-                &game.id,
-                provider,
-                &found.url,
-                &found.path,
-                &found.resource_id,
-            );
         }
         if prune {
             // A full refresh removes stale art from a kind no enabled source
@@ -4560,17 +4712,26 @@ fn process_cover_game(
             .or(animated_found.as_ref())
             .map(|found| found.provider_label.clone())
             .unwrap_or_default();
-        return CoverGameOutcome::Found { provider };
+        return CoverGameOutcome::Found {
+            provider,
+            error: static_error || animated_error,
+        };
     }
 
-    if is_manual(sources) {
-        // A manual pick landed mid-run: never cache or prune over it.
+    if keep_static {
+        if animated_cancelled {
+            return CoverGameOutcome::Cancelled;
+        }
+        if animated_error {
+            return CoverGameOutcome::Found {
+                provider: String::new(),
+                error: true,
+            };
+        }
         return CoverGameOutcome::Skipped;
     }
+
     if static_error || animated_error {
-        // Any real failure keeps existing artwork; errors are not cached as
-        // "not found" and a download error is still reported to the UI.
-        record_missing(sources, CoverOutcome::Error);
         if let Some(message) = static_error_message.or(animated_error_message) {
             let _ = tx.send(Job::Cover {
                 game_id: game.id.clone(),
@@ -4584,7 +4745,6 @@ fn process_cover_game(
             error: true,
         };
     }
-    record_missing(sources, CoverOutcome::NotFound);
     if prune {
         // A full refresh must not leave a cover from a provider the user
         // disabled, and must not keep art nobody can find.
@@ -4723,10 +4883,15 @@ fn run_cover_update(
                     cancelled = true;
                     continue;
                 }
-                CoverGameOutcome::Found { provider } => {
+                CoverGameOutcome::Found { provider, error } => {
                     tally.found += 1;
                     tally.done += 1;
-                    *sources_used.entry(provider).or_default() += 1;
+                    if error {
+                        tally.errors += 1;
+                    }
+                    if !provider.is_empty() {
+                        *sources_used.entry(provider).or_default() += 1;
+                    }
                 }
                 CoverGameOutcome::Missing { not_found, error } => {
                     if not_found {
@@ -5084,6 +5249,26 @@ mod tests {
         let added = games_added_by(&before, after.iter());
         assert_eq!(added.len(), 1);
         assert_eq!(added[0].id, "fresh");
+    }
+
+    #[test]
+    fn reset_refresh_stays_pending_while_errors_remain() {
+        let summary = |errors, cancelled| CoverSummary {
+            total: 1,
+            processed: 1,
+            found: usize::from(errors == 0),
+            not_found: 0,
+            errors,
+            sources: BTreeMap::new(),
+            missing: Vec::new(),
+            duration: Duration::ZERO,
+            cancelled,
+        };
+        // A static cover succeeding while the animated download failed still
+        // counts as an error and must keep the reset pending for retry.
+        assert!(!cover_reset_can_finish(&summary(1, false)));
+        assert!(!cover_reset_can_finish(&summary(0, true)));
+        assert!(cover_reset_can_finish(&summary(0, false)));
     }
 
     #[test]
