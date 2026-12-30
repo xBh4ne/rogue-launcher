@@ -329,6 +329,43 @@ impl CoverSources {
             .is_some_and(|entry| entry.manual && entry.local_path.is_file())
     }
 
+    /// Clears manual protection on records whose chosen file is gone. Such
+    /// stale records must not spring back to life when an automatic download
+    /// writes the same deterministic file name: a cover worker would then
+    /// mistake its own download for a manual pick landing mid-run and skip
+    /// publishing the result.
+    pub fn clear_stale_manual(&mut self) -> usize {
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.manual && !entry.local_path.is_file())
+            .map(|entry| entry.game_id.clone())
+            .collect();
+        for id in &ids {
+            if let Some(&position) = self.index.get(id) {
+                self.entries[position].manual = false;
+                self.dirty.insert(id.clone());
+            }
+        }
+        ids.len()
+    }
+
+    /// [`Self::clear_stale_manual`] for one game, used by cover workers right
+    /// before checking whether a manual selection exists.
+    pub fn clear_stale_manual_for(&mut self, game_id: &str) -> bool {
+        let Some(&position) = self.index.get(game_id) else {
+            return false;
+        };
+        let entry = &mut self.entries[position];
+        if entry.manual && !entry.local_path.is_file() {
+            entry.manual = false;
+            self.dirty.insert(game_id.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
     /// Which cover kind the valid manual pick protects. `None` when there is
     /// no live manual selection. Unknown filename schemes are treated as
     /// manual static so an automatic animated slot is still allowed.
@@ -823,6 +860,40 @@ mod tests {
         assert_eq!(sources.animated_state("game:1", now), CoverState::Manual);
         assert!(!sources.animated_should_query("game:1", false, now));
         assert!(!sources.animated_should_query("game:1", true, now));
+    }
+
+    #[test]
+    fn stale_manual_records_are_cleared_before_automatic_downloads() {
+        let (dir, mut sources) = temp_sources();
+        let animated = dir.path().join("game-1-animated.webp");
+        std::fs::write(&animated, b"old").unwrap();
+        sources.record_manual("game:1", &animated);
+        assert!(sources.is_manual("game:1"));
+
+        // The manual file disappears (removed game or deleted file), leaving
+        // a stale manual record behind.
+        std::fs::remove_file(&animated).unwrap();
+        assert!(!sources.is_manual("game:1"));
+        assert!(sources.clear_stale_manual_for("game:1"));
+        assert!(!sources.get("game:1").unwrap().manual);
+        assert_eq!(sources.manual_kind("game:1"), None);
+
+        // An automatic download now writes that same path. The stale record
+        // must stay non-manual instead of pretending a pick happened mid-run.
+        std::fs::write(&animated, b"new").unwrap();
+        assert!(!sources.is_manual("game:1"));
+        assert_eq!(sources.manual_kind("game:1"), None);
+
+        // A second stale record is cleared by the global pass, while a live
+        // manual pick stays protected.
+        let stale = dir.path().join("game-2-animated.webp");
+        sources.record_manual("game:2", &stale);
+        let manual = dir.path().join("game-3-static.png");
+        std::fs::write(&manual, b"manual").unwrap();
+        sources.record_manual("game:3", &manual);
+        assert_eq!(sources.clear_stale_manual(), 1);
+        assert!(!sources.get("game:2").unwrap().manual);
+        assert!(sources.is_manual("game:3"));
     }
 
     #[test]

@@ -187,7 +187,11 @@ accounts, no logins, no game installation/update management.
   path in `cover_sources.json` (existing animated files are adopted on
   upgrade), so a failed animated download retries even when the static cover is
   valid, and a manual static pick protects only the static slot while still
-  receiving an automatic animated cover. Partial failures count as errors,
+  receiving an automatic animated cover. Stale manual records whose file is
+  gone are cleared before an automatic update (so writing the deterministic
+  cover path again cannot look like a manual pick landing mid-run and block
+  publishing); if one is re-added mid-run, the update still skips that game.
+  Partial failures count as errors,
   keep the reset marker pending, and transient download errors retry once with
   a 300 s deadline; a quiet startup pass fills missing or failed kinds without
   pruning existing art.
@@ -235,8 +239,10 @@ accounts, no logins, no game installation/update management.
   safety padding; the gradient padding is reduced by the same amount, so text
   position and card size stay unchanged while hinting differences cannot clip
   glyph tops. The cover width fixes the tile width so columns follow the cover
-  size slider. A game without a cover shows a transparent controller icon over
-  the same rounded cover background, with no extra box or shadow. Game
+  size slider. A game without a decoded cover shows the shared theme-coloured
+  `SpinWheel` spinner over the same rounded cover background, with no extra
+  box or shadow; as soon as the chosen static or animated cover has a decoded
+  paintable the placeholder disappears and the cover takes its place. Game
   lifecycle states use a
   full-cover tinted overlay with centered text (faded in/out): blue launching
   with spinner, dark 50% "IN GIOCO" while

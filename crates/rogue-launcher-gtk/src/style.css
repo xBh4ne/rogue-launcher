@@ -113,13 +113,18 @@ window {
   opacity: 1;
 }
 
-/* Placeholder for a game without a cover. The dark rounded rectangle comes
-   from the picture behind it; the icon must stay transparent and unpainted. */
+/* Loading placeholder for a tile without a decoded cover yet. The dark
+   rounded rectangle comes from the picture behind it; the shared spinner
+   must stay transparent and unpainted. */
 .placeholder-icon {
   color: alpha(@window_fg_color, 0.5);
   background: none;
   border: none;
   box-shadow: none;
+}
+
+.placeholder-spinner {
+  opacity: 0.6;
 }
 
 .tile:hover .grid-cover {

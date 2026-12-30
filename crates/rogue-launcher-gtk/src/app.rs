@@ -403,12 +403,18 @@ pub fn activate(
         let mut sources = rogue_launcher_core::cover_sources::CoverSources::open(
             rogue_launcher_core::cover_sources::sources_file(&dirs),
         );
+        let stale_manual = sources.clear_stale_manual();
         let adopted = sources.adopt_existing_animated(&dirs.covers_dir());
-        if adopted > 0 {
+        if stale_manual > 0 || adopted > 0 {
             if let Err(error) = sources.save() {
-                tracing::warn!("could not persist adopted animated covers: {error}");
+                tracing::warn!("could not persist cover source cleanup: {error}");
             } else {
-                tracing::info!("adopted {adopted} existing animated cover(s)");
+                if stale_manual > 0 {
+                    tracing::info!("cleared {stale_manual} stale manual cover record(s)");
+                }
+                if adopted > 0 {
+                    tracing::info!("adopted {adopted} existing animated cover(s)");
+                }
             }
         }
     }
@@ -4472,6 +4478,11 @@ fn process_cover_game(
         guard.reload_if_changed();
         guard.manual_kind(&game.id)
     };
+    let clear_stale_manual = |sources: &Mutex<CoverSources>| {
+        let mut guard = sources.lock().unwrap_or_else(|poison| poison.into_inner());
+        guard.reload_if_changed();
+        guard.clear_stale_manual_for(&game.id);
+    };
     let record_primary_found = |sources: &Mutex<CoverSources>, found: &FoundCover| {
         let Some(provider) = found.provider else {
             return;
@@ -4519,6 +4530,10 @@ fn process_cover_game(
         });
     };
 
+    // Drop a stale manual record before checking the manual state: otherwise
+    // our own automatic download can recreate its old file name and make it
+    // look like a manual pick appeared mid-run.
+    clear_stale_manual(sources);
     let initial_manual = manual_kind(sources);
     // A manual animated (or unknown) pick protects the whole game. A manual
     // static pick only protects the static slot; the animated slot can still
@@ -4798,7 +4813,13 @@ fn run_cover_update(
     // workers download covers in parallel; the file is only reloaded when the
     // cover manager wrote to it, so a user selection made during the run wins.
     let sources_path = cover_sources::sources_file(&dirs);
-    let sources = Arc::new(Mutex::new(CoverSources::open(&sources_path)));
+    let mut initial_sources = CoverSources::open(&sources_path);
+    let stale_manual = initial_sources.clear_stale_manual();
+    if stale_manual > 0 {
+        tracing::info!("cleared {stale_manual} stale manual cover record(s)");
+        let _ = initial_sources.save();
+    }
+    let sources = Arc::new(Mutex::new(initial_sources));
     let queue: std::collections::VecDeque<(usize, Game)> = games.into_iter().enumerate().collect();
     let queue = Mutex::new(queue);
     let gate = Mutex::new(std::time::Instant::now());

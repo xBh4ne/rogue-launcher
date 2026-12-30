@@ -392,13 +392,22 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Overlay {
         .vexpand(true)
         .css_classes(["grid-cover"])
         .build();
-    let placeholder = gtk::Image::builder()
-        .icon_name("game-controller-symbolic")
-        .pixel_size(56)
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Center)
-        .css_classes(["placeholder-icon"])
-        .build();
+    // Loading placeholder: the shared spinner replaces the old controller
+    // icon while no cover has been decoded for this tile.
+    let placeholder = SpinWheel::new(48);
+    placeholder.widget().add_css_class("placeholder-icon");
+    placeholder.widget().add_css_class("placeholder-spinner");
+    placeholder.set_visible(true);
+    let placeholder_map = placeholder.clone();
+    placeholder.widget().connect_map(move |_| {
+        if placeholder_map.widget().is_visible() {
+            placeholder_map.start();
+        }
+    });
+    let placeholder_unmap = placeholder.clone();
+    placeholder.widget().connect_unmap(move |_| {
+        placeholder_unmap.stop();
+    });
     let hover = gtk::Box::builder()
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::Fill)
@@ -533,18 +542,26 @@ pub(crate) fn make_tile(ui: &Rc<Ui>, game: &Game) -> gtk::Overlay {
     }
 
     let cover_stack = gtk::Overlay::builder().child(&picture).build();
-    cover_stack.add_overlay(&placeholder);
+    cover_stack.add_overlay(placeholder.widget());
     cover_stack.add_overlay(&hover);
     cover_stack.add_overlay(&title);
     // The overlay must never widen the card: the scroller already caps the
     // label's natural width, but an unmeasured overlay guarantees it.
     cover_stack.set_measure_overlay(&title, false);
     cover_stack.add_overlay(&status_overlay);
-    // Show the placeholder only while no cover has been decoded; GtkPicture
-    // loads static files asynchronously and reports the result via `paintable`.
+    // Show the spinner only while no cover has been decoded; GtkPicture loads
+    // static files asynchronously and reports the result via `paintable`.
     let placeholder_ref = placeholder.clone();
     picture.connect_paintable_notify(move |pic| {
-        placeholder_ref.set_visible(pic.paintable().is_none());
+        let loading = pic.paintable().is_none();
+        placeholder_ref.set_visible(loading);
+        if loading {
+            if placeholder_ref.widget().is_mapped() {
+                placeholder_ref.start();
+            }
+        } else {
+            placeholder_ref.stop();
+        }
     });
     let aspect = gtk::AspectFrame::builder()
         .ratio(2.0 / 3.0)
